@@ -220,7 +220,7 @@ parse_f32:
     scvtf    d0, w9
     mov     x10, #10
     scvtf    d1, w10
-    ldr     d4, =d_tenth
+    ldr     d4, d_tenth
     mov     w11, #0
     ldrb    w12, [x0]
     mov     w13, #45
@@ -265,7 +265,8 @@ parse_f32_to_f32:
 
 # void write_cstr(int fd, const char *s)
 write_cstr:
-    stp     x19, x20, [sp, #-16]!
+    stp     x19, x20, [sp, #-32]!
+    str     x30, [sp, #16]
     mov     x19, x0
     mov     x20, x1
     mov     x0, x1
@@ -274,17 +275,19 @@ write_cstr:
     mov     x2, x0
     mov     x0, x19
     bl      sys_write_all
-    ldp     x19, x20, [sp], #16
+    ldr     x30, [sp, #16]
+    ldp     x19, x20, [sp], #32
     ret
 
 # void write_u64(int fd, uint64 val)
 write_u64:
     stp     x19, x20, [sp, #-16]!
-    sub     sp, sp, #32
+    sub     sp, sp, #64
+    str     x30, [sp, #56]
     mov     x19, x0
     mov     x20, x1
     mov     x9, sp
-    add     x9, x9, #31
+    add     x9, x9, #63
     mov     x10, #10
     mov     x11, x20
     cbz     x11, write_u64_zero
@@ -311,10 +314,11 @@ write_u64_emit:
     mov     x0, x19
     mov     x1, x9
     mov     x15, sp
-    add     x15, x15, #31
+    add     x15, x15, #63
     sub     x2, x15, x9
     bl      sys_write_all
-    add     sp, sp, #32
+    ldr     x30, [sp, #56]
+    add     sp, sp, #64
     ldp     x19, x20, [sp], #16
     ret
 
@@ -322,11 +326,12 @@ write_u64_emit:
 # Formats non-negative double with 2 decimal places (e.g., "123.45").
 write_f64_2dp:
     stp     x19, x20, [sp, #-16]!
-    sub     sp, sp, #24
+    sub     sp, sp, #32
+    str     x30, [sp, #24]
     mov     x19, x0
-    ldr     d1, =d_100
+    ldr     d1, d_100
     fmul     d0, d0, d1
-    ldr     d2, =d_half
+    ldr     d2, d_half
     fadd     d0, d0, d2
     fcvtzs   x0, d0
     mov     x1, x0
@@ -362,7 +367,8 @@ write_f64_2dp_pos:
     mov     x1, sp
     mov     x2, #3
     bl      sys_write_all
-    add     sp, sp, #24
+    ldr     x30, [sp, #24]
+    add     sp, sp, #32
     ldp     x19, x20, [sp], #16
     ret
 
