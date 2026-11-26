@@ -179,6 +179,7 @@ tok_build_chat_prompt:
     mov     x1, x9
     add     x2, x20, #12
     sub     x3, x21, #16
+    csinc   x3, xzr, x3, lt              // clamp to 0 if max_toks < 16 (latent guard)
     bl      tok_encode_bpe
     add     x9, x0, #3                  // current count
 

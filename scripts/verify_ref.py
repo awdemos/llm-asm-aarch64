@@ -351,7 +351,7 @@ def main():
             print(f"  ASM ids: {prompt_ids}")
 
         pt_model = AutoModelForCausalLM.from_pretrained(
-            args.compare_pt, dtype=torch.float32, device_map="cpu"
+            args.compare_pt, dtype=torch.float32
         )
         pt_model.eval()
         with torch.no_grad():
