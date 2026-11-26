@@ -80,7 +80,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check arm64-smoke arm64-test-math-scalar check-all clean
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check arm64-smoke arm64-test-math-scalar arm64-test-math check-all clean
 
 all: inference $(TEST) os train
 
@@ -192,6 +192,10 @@ arm64-smoke: $(ARM64_BUILD)/smoke.o
 arm64-test-math-scalar: $(ARM64_BUILD)/test_math_scalar.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o
 	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_math_scalar
 	python3 -c 'import math,struct,subprocess; v=struct.unpack("<3f",subprocess.check_output(["build/arm64/test_math_scalar"])); assert v[0]==0.0 and v[1]==1.0 and abs(v[2]-math.exp(1.0))<1e-6,v; print("scalar math ok:",v)'
+
+arm64-test-math: $(ARM64_BUILD)/test_math.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o
+	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_math
+	python3 scripts/test_math.py $(ARM64_BUILD)/test_math
 
 check-all: check os-check train-check
 

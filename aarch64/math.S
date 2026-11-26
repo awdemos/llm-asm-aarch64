@@ -264,8 +264,9 @@ exp_f64:
 # x0=out, x1=head_dim, s0=theta
 # ----------------------------------------------------------------------------
 init_rope_freqs:
-    stp     x19, x20, [sp, #-64]!
+    stp     x19, x20, [sp, #-80]!
     str     x30, [sp, #48]
+    str     x21, [sp, #56]
     mov     x19, x0
     mov     x20, x1
     fcvt    d0, s0
@@ -277,21 +278,22 @@ init_rope_freqs:
     str     d0, [sp, #32]
 
     lsr     x20, x20, #1
-    mov     x9, #0
+    mov     x21, #0
 .Lrope_init_lp:
-    cmp     x9, x20
+    cmp     x21, x20
     b.hs    .Lrope_init_done
-    add     x10, x9, x9
+    add     x10, x21, x21
     scvtf   d0, x10
     ldr     d18, [sp, #32]
     fmul    d0, d0, d18
     bl      exp_f64
-    str     d0, [x19, x9, lsl #3]
-    add     x9, x9, #1
+    str     d0, [x19, x21, lsl #3]
+    add     x21, x21, #1
     b       .Lrope_init_lp
 .Lrope_init_done:
+    ldr     x21, [sp, #56]
     ldr     x30, [sp, #48]
-    ldp     x19, x20, [sp], #64
+    ldp     x19, x20, [sp], #80
     ret
 
 # ----------------------------------------------------------------------------
@@ -299,8 +301,9 @@ init_rope_freqs:
 #                      uint64 half_dim, uint64 pos)
 # ----------------------------------------------------------------------------
 compute_rope_cs:
-    stp     x19, x20, [sp, #-48]!
+    stp     x19, x20, [sp, #-64]!
     stp     x21, x22, [sp, #16]
+    str     x23, [sp, #56]
     mov     x19, x0
     mov     x20, x1
     mov     x21, x2
@@ -309,24 +312,25 @@ compute_rope_cs:
     scvtf   d0, x4
     str     d0, [sp, #32]
 
-    mov     x9, #0
+    mov     x23, #0
 .Lrope_cs_lp:
-    cmp     x9, x22
+    cmp     x23, x22
     b.hs    .Lrope_cs_done
     ldr     d0, [sp, #32]
-    ldr     d18, [x21, x9, lsl #3]
+    ldr     d18, [x21, x23, lsl #3]
     fmul    d0, d0, d18
     bl      fast_sincos_f64
     fcvt    s0, d0
     fcvt    s1, d1
-    str     s0, [x20, x9, lsl #2]
-    str     s1, [x19, x9, lsl #2]
-    add     x9, x9, #1
+    str     s0, [x20, x23, lsl #2]
+    str     s1, [x19, x23, lsl #2]
+    add     x23, x23, #1
     b       .Lrope_cs_lp
 .Lrope_cs_done:
+    ldr     x23, [sp, #56]
     ldp     x21, x22, [sp, #16]
     ldr     x30, [sp, #40]
-    ldp     x19, x20, [sp], #48
+    ldp     x19, x20, [sp], #64
     ret
 
 # ----------------------------------------------------------------------------
@@ -368,6 +372,7 @@ rope_apply_avx2:
 # void rmsnorm_avx2(float *out, float *x, float *w, uint64 n, float eps)
 # ----------------------------------------------------------------------------
 rmsnorm_avx2:
+    fmov    s24, s0                     // preserve eps (v0 is reused below)
     movi    v16.4s, #0
     movi    v17.4s, #0
     movi    v18.4s, #0
@@ -415,7 +420,7 @@ rmsnorm_avx2:
     faddp   v16.4s, v16.4s, v16.4s
     scvtf   s17, x11
     fdiv    s16, s16, s17
-    fadd    s16, s16, s0
+    fadd    s16, s16, s24
     fsqrt   s16, s16
     fmov    s17, #1.0
     fdiv    s16, s17, s16
@@ -447,31 +452,32 @@ rmsnorm_avx2:
 # void softmax_avx2(float *x, uint64 n)
 # ----------------------------------------------------------------------------
 softmax_avx2:
-    stp     x19, x20, [sp, #-48]!
-    str     x30, [sp, #32]
+    stp     x19, x20, [sp, #-64]!
+    stp     x21, x22, [sp, #16]
+    str     x30, [sp, #48]
     mov     x19, x0
     mov     x20, x1
 
     ldr     s16, [x19]
-    mov     x9, #1
+    mov     x21, #1
 .Lsm_max:
-    cmp     x9, x20
+    cmp     x21, x20
     b.hs    .Lsm_max_done
-    ldr     s21, [x19, x9, lsl #2]
-    fmax    s16, s16, s21
-    add     x9, x9, #1
+    ldr     s22, [x19, x21, lsl #2]
+    fmax    s16, s16, s22
+    add     x21, x21, #1
     b       .Lsm_max
 .Lsm_max_done:
     dup     v16.4s, v16.s[0]
     movi    v17.4s, #0
     movi    v18.4s, #0
 
-    mov     x9, #0
+    mov     x21, #0
 .Lsm_exp8:
-    add     x10, x9, #8
+    add     x10, x21, #8
     cmp     x10, x20
     b.hi    .Lsm_exp_reduce
-    add     x11, x19, x9, lsl #2
+    add     x11, x19, x21, lsl #2
     ldr     q0, [x11]
     ldr     q1, [x11, #16]
     fsub    v0.4s, v0.4s, v16.4s
@@ -483,7 +489,7 @@ softmax_avx2:
     bl      fast_expf_avx2
     str     q0, [x11, #16]
     fadd    v18.4s, v18.4s, v0.4s
-    add     x9, x9, #8
+    add     x21, x21, #8
     b       .Lsm_exp8
 .Lsm_exp_reduce:
     fadd    v17.4s, v17.4s, v18.4s
@@ -493,53 +499,55 @@ softmax_avx2:
     ldr     s19, [sp, #16]
 
 .Lsm_tail:
-    cmp     x9, x20
+    cmp     x21, x20
     b.hs    .Lsm_norm
-    ldr     s0, [x19, x9, lsl #2]
+    ldr     s0, [x19, x21, lsl #2]
     fsub    s0, s0, s16
     bl      fast_expf_scalar
-    str     s0, [x19, x9, lsl #2]
+    str     s0, [x19, x21, lsl #2]
     fadd    s19, s19, s0
-    add     x9, x9, #1
+    add     x21, x21, #1
     b       .Lsm_tail
 .Lsm_norm:
     fmov    s0, #1.0
     fdiv    s19, s0, s19
     dup     v19.4s, v19.s[0]
 
-    mov     x9, #0
+    mov     x21, #0
 .Lsm_norm8:
-    add     x10, x9, #8
+    add     x10, x21, #8
     cmp     x10, x20
     b.hi    .Lsm_norm_tail
-    add     x11, x19, x9, lsl #2
+    add     x11, x19, x21, lsl #2
     ldr     q0, [x11]
     ldr     q1, [x11, #16]
     fmul    v0.4s, v0.4s, v19.4s
     fmul    v1.4s, v1.4s, v19.4s
     str     q0, [x11]
     str     q1, [x11, #16]
-    add     x9, x9, #8
+    add     x21, x21, #8
     b       .Lsm_norm8
 .Lsm_norm_tail:
-    cmp     x9, x20
+    cmp     x21, x20
     b.hs    .Lsm_done
-    ldr     s0, [x19, x9, lsl #2]
+    ldr     s0, [x19, x21, lsl #2]
     fmul    s0, s0, s19
-    str     s0, [x19, x9, lsl #2]
-    add     x9, x9, #1
+    str     s0, [x19, x21, lsl #2]
+    add     x21, x21, #1
     b       .Lsm_norm_tail
 .Lsm_done:
-    ldr     x30, [sp, #32]
-    ldp     x19, x20, [sp], #48
+    ldp     x21, x22, [sp, #16]
+    ldr     x30, [sp, #48]
+    ldp     x19, x20, [sp], #64
     ret
 
 # ----------------------------------------------------------------------------
 # void silu_mul_avx2(float *gate, float *up, uint64 n)
 # ----------------------------------------------------------------------------
 silu_mul_avx2:
-    stp     x19, x20, [sp, #-32]!
-    str     x30, [sp, #16]
+    stp     x19, x20, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    str     x30, [sp, #32]
     mov     x19, x0
     mov     x20, x1
     lsl     x21, x2, #2
@@ -549,13 +557,14 @@ silu_mul_avx2:
     ldr     w9, i_sign_mask
     dup     v17.4s, w9
     fmov    s18, #1.0
+    dup     v18.4s, v18.s[0]            // all four lanes = 1.0
 
-    mov     x9, #0
+    mov     x22, #0
 .Lsilu_lp:
-    cmp     x9, x21
+    cmp     x22, x21
     b.hs    .Lsilu_done
-    ldr     q6, [x19, x9]
-    ldr     q7, [x20, x9]
+    ldr     q6, [x19, x22]
+    ldr     q7, [x20, x22]
     and     v19.16b, v6.16b, v17.16b
     cmeq    v19.4s, v19.4s, #0          // all-ones where sign bit is clear
     and     v0.16b, v6.16b, v16.16b
@@ -568,12 +577,13 @@ silu_mul_avx2:
     fmul    v1.4s, v1.4s, v6.4s
     fdiv    v1.4s, v1.4s, v0.4s
     fmul    v1.4s, v1.4s, v7.4s
-    str     q1, [x19, x9]
-    add     x9, x9, #32
+    str     q1, [x19, x22]
+    add     x22, x22, #16               // one NEON block = four floats
     b       .Lsilu_lp
 .Lsilu_done:
-    ldr     x30, [sp, #16]
-    ldp     x19, x20, [sp], #32
+    ldp     x21, x22, [sp, #16]
+    ldr     x30, [sp, #32]
+    ldp     x19, x20, [sp], #48
     ret
 
 # ----------------------------------------------------------------------------
