@@ -80,7 +80,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads check-all clean
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads arm64-test-model check-all clean
 
 all: inference $(TEST) os train
 
@@ -200,6 +200,10 @@ arm64-test-math: $(ARM64_BUILD)/test_math.o $(ARM64_BUILD)/syscalls.o $(ARM64_BU
 arm64-test-threads: $(ARM64_BUILD)/test_threads.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o $(ARM64_BUILD)/threads.o
 	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_threads
 	python3 scripts/check_threads_aarch64.py
+
+arm64-test-model: $(ARM64_BUILD)/test_model.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o $(ARM64_BUILD)/threads.o $(ARM64_BUILD)/tokenizer.o $(ARM64_BUILD)/transformer.o
+	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_model
+	python3 scripts/check_model_aarch64.py
 
 check-all: check os-check train-check
 
