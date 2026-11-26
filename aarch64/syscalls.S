@@ -20,6 +20,7 @@
     .global sys_mmap_file
     .global sys_mmap_anon
     .global sys_munmap
+    .global sys_futex
     .global sys_write_all
     .global sys_clock_ns
     .global sys_exit_group
@@ -107,6 +108,13 @@ sys_mmap_anon:
 sys_munmap:
     mov     x8, SYS_munmap
     SYSCALL SYS_munmap
+    ret
+
+# int64 sys_futex(void *uaddr, int op, int val, void *timeout)
+# Remaining syscall arguments (uaddr2, val3) pass through in x4/x5.
+sys_futex:
+    mov     x8, SYS_futex
+    SYSCALL SYS_futex
     ret
 
 # int64 sys_write_all(int fd, const void *buf, uint64 len)
