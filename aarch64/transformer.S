@@ -15,10 +15,23 @@
 .extern write_cstr
 .extern matmul_set_fp16
 .extern init_rope_freqs
+.extern dequant_row_q8_0
+.extern rmsnorm_avx2
+.extern compute_rope_cs
+.extern rope_apply_avx2
+.extern silu_mul_avx2
+.extern vec_add_avx2
+.extern tp_matmul_q8_0
+.extern tp_gqa_attn
+.extern dot_f32_avx2
+.extern saxpy_f32_avx2
+.extern softmax_avx2
 
 .global g_ctx
 .global model_init
 .global model_free
+.global transformer_forward
+.global gqa_attn_range
 
 .macro ALIGN64 reg
     add     \reg, \reg, #63
@@ -26,11 +39,12 @@
 .endm
 
 # ALLOC_BUF offset-in-g_ctx, size-register
-# x19 = &g_ctx, x25 = running arena offset, x26 = scratch
+# x19 = &g_ctx, x25 = running arena offset, x28 = scratch.
+# Never use x26/x27 as macro scratch: both are passed as size registers.
 .macro ALLOC_BUF off, sz
     ALIGN64 x25
-    add     x26, x19, #(\off)
-    str     x25, [x26]
+    add     x28, x19, #(\off)
+    str     x25, [x28]
     add     x25, x25, \sz
 .endm
 
@@ -350,6 +364,437 @@ model_free:
     add     sp, sp, #32
     ret
 
+
+# ----------------------------------------------------------------------------
+# void transformer_forward(uint32 token, uint64 pos, uint64 compute_logits)
+# x0=token, x1=pos, x2=compute_logits
+# ----------------------------------------------------------------------------
+transformer_forward:
+    sub     sp, sp, #224
+    stp     x19, x20, [sp, #0]
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x28, [sp, #64]
+    str     x30, [sp, #80]
+    // Locals at [sp,#96]: pos, compute_logits, layer_idx, 11 tensor ptrs,
+    // att_scale, gqa_ratio, layer_kv_base.
+
+    mov     x20, x1                     // pos
+    mov     x21, x2                     // compute_logits
+    str     x21, [sp, #104]             // compute_logits (callee-saved across calls)
+    ldr     x19, =g_ctx
+
+    // att_scale = 1.0f / sqrtf(head_dim)
+    ldr     x9, [x19, #CTX_HEAD_DIM]
+    scvtf   s0, x9
+    fsqrt   s0, s0
+    ldr     x9, =.Lt_one
+    ldr     s1, [x9]
+    fdiv    s1, s1, s0
+    str     s1, [sp, #208]
+
+    // gqa_ratio = n_heads / n_kv_heads
+    ldr     x9, [x19, #CTX_N_HEADS]
+    ldr     x10, [x19, #CTX_N_KV_HEADS]
+    udiv    x9, x9, x10
+    str     w9, [sp, #212]
+
+    // Embedding: dequant_row_q8_0(embed + token * row_stride, buf_x, dim)
+    ldr     x9, [x19, #CTX_DIM]
+    ldr     w10, [x19, #CTX_SCALE_SHIFT]
+    lsrv    x11, x9, x10
+    add     x11, x11, x9
+    mul     x0, x0, x11
+    ldr     x10, [x19, #CTX_EMB_PTR]
+    add     x0, x0, x10
+    ldr     x1, [x19, #CTX_BUF_X]
+    mov     x2, x9
+    bl      dequant_row_q8_0
+
+    // RoPE tables for this position (shared by all layers)
+    ldr     x0, [x19, #CTX_BUF_COS]
+    ldr     x1, [x19, #CTX_BUF_SIN]
+    ldr     x2, [x19, #CTX_BUF_INV_FREQ]
+    ldr     x3, [x19, #CTX_HEAD_DIM]
+    lsr     x3, x3, #1
+    mov     x4, x20
+    bl      compute_rope_cs
+
+    str     xzr, [sp, #112]             // layer_idx = 0
+.Ltf_layer_lp:
+    ldr     x9, [sp, #112]
+    ldr     x10, [x19, #CTX_N_LAYERS]
+    cmp     x9, x10
+    b.hs    .Ltf_layers_done
+
+    // Walk layer tensor pointers (FAST_Q8 / export_weights.py layout)
+    ldr     x10, [x19, #CTX_LAYER_STRIDE]
+    mul     x10, x9, x10
+    ldr     x11, [x19, #CTX_LAYERS_PTR]
+    add     x10, x10, x11
+    str     x10, [sp, #120]             // in_norm
+    ldr     x9, [x19, #CTX_DIM]
+    lsl     x9, x9, #2
+    add     x10, x10, x9
+    str     x10, [sp, #128]             // q_norm
+    ldr     x9, [x19, #CTX_HEAD_DIM]
+    lsl     x9, x9, #2
+    add     x10, x10, x9
+    str     x10, [sp, #136]             // k_norm
+    add     x10, x10, x9
+    str     x10, [sp, #144]             // post_norm
+    ldr     x9, [x19, #CTX_DIM]
+    lsl     x9, x9, #2
+    add     x10, x10, x9
+
+    ldr     w11, [x19, #CTX_SCALE_SHIFT]
+    ldr     x12, [x19, #CTX_DIM]
+    lsrv    x13, x12, x11
+    add     x12, x12, x13               // dim_stride
+
+    ALIGN64 x10
+    str     x10, [sp, #152]             // q_proj
+    ldr     x9, [x19, #CTX_Q_DIM]
+    mul     x9, x9, x12
+    add     x10, x10, x9
+    ALIGN64 x10
+    str     x10, [sp, #160]             // k_proj
+    ldr     x9, [x19, #CTX_KV_DIM]
+    mul     x9, x9, x12
+    add     x10, x10, x9
+    ALIGN64 x10
+    str     x10, [sp, #168]             // v_proj
+    add     x10, x10, x9
+    ALIGN64 x10
+    str     x10, [sp, #176]             // o_proj
+    ldr     w11, [x19, #CTX_SCALE_SHIFT]
+    ldr     x13, [x19, #CTX_Q_DIM]
+    lsrv    x14, x13, x11
+    add     x13, x13, x14
+    ldr     x14, [x19, #CTX_DIM]
+    mul     x13, x13, x14
+    add     x10, x10, x13
+    ALIGN64 x10
+    str     x10, [sp, #184]             // gate_proj
+    ldr     x9, [x19, #CTX_HIDDEN_DIM]
+    mul     x9, x9, x12
+    add     x10, x10, x9
+    ALIGN64 x10
+    str     x10, [sp, #192]             // up_proj
+    add     x10, x10, x9
+    ALIGN64 x10
+    str     x10, [sp, #200]             // down_proj
+
+    // 3a. Input RMSNorm
+    ldr     x0, [x19, #CTX_BUF_XB]
+    ldr     x1, [x19, #CTX_BUF_X]
+    ldr     x2, [sp, #120]
+    ldr     x3, [x19, #CTX_DIM]
+    ldr     s0, [x19, #CTX_RMS_EPS]
+    bl      rmsnorm_avx2
+
+    // 3b. Fused Q+K+V projection
+    ldr     x0, [sp, #152]
+    ldr     x1, [x19, #CTX_BUF_XB]
+    ldr     x2, [x19, #CTX_BUF_Q]
+    ldr     x3, [x19, #CTX_Q_DIM]
+    ldr     x9, [x19, #CTX_KV_DIM]
+    add     x3, x3, x9
+    add     x3, x3, x9
+    ldr     x4, [x19, #CTX_DIM]
+    bl      tp_matmul_q8_0
+
+    // 3c. Per-head Q and K RMSNorm, in place
+    ldr     x23, [x19, #CTX_BUF_Q]
+    ldr     x24, [x19, #CTX_N_HEADS]
+    ldr     x25, [x19, #CTX_HEAD_DIM]
+    lsl     x25, x25, #2
+.Ltf_qnorm_lp:
+    mov     x0, x23
+    mov     x1, x23
+    ldr     x2, [sp, #128]
+    ldr     x3, [x19, #CTX_HEAD_DIM]
+    ldr     s0, [x19, #CTX_RMS_EPS]
+    bl      rmsnorm_avx2
+    add     x23, x23, x25
+    subs    x24, x24, #1
+    b.ne    .Ltf_qnorm_lp
+    ldr     x23, [x19, #CTX_BUF_K]
+    ldr     x24, [x19, #CTX_N_KV_HEADS]
+.Ltf_knorm_lp:
+    mov     x0, x23
+    mov     x1, x23
+    ldr     x2, [sp, #136]
+    ldr     x3, [x19, #CTX_HEAD_DIM]
+    ldr     s0, [x19, #CTX_RMS_EPS]
+    bl      rmsnorm_avx2
+    add     x23, x23, x25
+    subs    x24, x24, #1
+    b.ne    .Ltf_knorm_lp
+
+    // 3d. Split-half RoPE on Q and K
+    ldr     x0, [x19, #CTX_BUF_Q]
+    ldr     x1, [x19, #CTX_BUF_COS]
+    ldr     x2, [x19, #CTX_BUF_SIN]
+    ldr     x3, [x19, #CTX_N_HEADS]
+    ldr     x4, [x19, #CTX_HEAD_DIM]
+    bl      rope_apply_avx2
+    ldr     x0, [x19, #CTX_BUF_K]
+    ldr     x1, [x19, #CTX_BUF_COS]
+    ldr     x2, [x19, #CTX_BUF_SIN]
+    ldr     x3, [x19, #CTX_N_KV_HEADS]
+    ldr     x4, [x19, #CTX_HEAD_DIM]
+    bl      rope_apply_avx2
+
+    // 3e. Store K/V at cache[l, kv_h, pos, head_dim]
+    ldr     x9, [sp, #112]
+    ldr     x10, [x19, #CTX_MAX_SEQ]
+    mul     x9, x9, x10
+    ldr     x10, [x19, #CTX_KV_DIM]
+    mul     x9, x9, x10
+    lsl     x9, x9, #2
+    str     x9, [sp, #216]
+
+    ldr     x23, [x19, #CTX_HEAD_DIM]
+    lsl     x23, x23, #2               // head_bytes
+    ldr     x24, [x19, #CTX_MAX_SEQ]
+    mul     x24, x24, x23               // kv_head_stride
+    mul     x25, x20, x23               // pos_off
+    add     x9, x9, x25
+    ldr     x0, [x19, #CTX_BUF_K_CACHE]
+    add     x0, x0, x9
+    ldr     x2, [x19, #CTX_BUF_V_CACHE]
+    add     x2, x2, x9
+    ldr     x1, [x19, #CTX_BUF_K]
+    ldr     x3, [x19, #CTX_BUF_V]
+    ldr     x26, [x19, #CTX_N_KV_HEADS]
+.Ltf_kv_head_lp:
+    mov     x27, #0
+.Ltf_kv_copy_lp:
+    cmp     x27, x23
+    b.hs    .Ltf_kv_head_next
+    ldr     q0, [x1, x27]
+    ldr     q1, [x3, x27]
+    str     q0, [x0, x27]
+    str     q1, [x2, x27]
+    add     x27, x27, #16
+    b       .Ltf_kv_copy_lp
+.Ltf_kv_head_next:
+    add     x1, x1, x23
+    add     x3, x3, x23
+    add     x0, x0, x24
+    add     x2, x2, x24
+    subs    x26, x26, #1
+    b.ne    .Ltf_kv_head_lp
+
+    // 3f. Parallel GQA attention
+    ldr     x0, [sp, #216]
+    mov     x1, x20
+    ldr     w9, [sp, #208]
+    mov     x2, x9
+    ldr     w10, [sp, #212]
+    lsl     x10, x10, #32
+    orr     x2, x2, x10
+    ldr     x3, [x19, #CTX_N_HEADS]
+    bl      tp_gqa_attn
+
+    // 3g. Output projection + residual
+    ldr     x0, [sp, #176]
+    ldr     x1, [x19, #CTX_BUF_ATT_OUT]
+    ldr     x2, [x19, #CTX_BUF_XB]
+    ldr     x3, [x19, #CTX_DIM]
+    ldr     x4, [x19, #CTX_Q_DIM]
+    bl      tp_matmul_q8_0
+    ldr     x0, [x19, #CTX_BUF_X]
+    ldr     x1, [x19, #CTX_BUF_XB]
+    ldr     x2, [x19, #CTX_DIM]
+    bl      vec_add_avx2
+
+    // 3h. Post-attention norm, SwiGLU MLP, residual
+    ldr     x0, [x19, #CTX_BUF_XB]
+    ldr     x1, [x19, #CTX_BUF_X]
+    ldr     x2, [sp, #144]
+    ldr     x3, [x19, #CTX_DIM]
+    ldr     s0, [x19, #CTX_RMS_EPS]
+    bl      rmsnorm_avx2
+    ldr     x0, [sp, #184]
+    ldr     x1, [x19, #CTX_BUF_XB]
+    ldr     x2, [x19, #CTX_BUF_GATE]
+    ldr     x3, [x19, #CTX_HIDDEN_DIM]
+    add     x3, x3, x3
+    ldr     x4, [x19, #CTX_DIM]
+    bl      tp_matmul_q8_0
+    ldr     x0, [x19, #CTX_BUF_GATE]
+    ldr     x1, [x19, #CTX_BUF_UP]
+    ldr     x2, [x19, #CTX_HIDDEN_DIM]
+    bl      silu_mul_avx2
+    ldr     x0, [sp, #200]
+    ldr     x1, [x19, #CTX_BUF_GATE]
+    ldr     x2, [x19, #CTX_BUF_XB]
+    ldr     x3, [x19, #CTX_DIM]
+    ldr     x4, [x19, #CTX_HIDDEN_DIM]
+    bl      tp_matmul_q8_0
+    ldr     x0, [x19, #CTX_BUF_X]
+    ldr     x1, [x19, #CTX_BUF_XB]
+    ldr     x2, [x19, #CTX_DIM]
+    bl      vec_add_avx2
+
+    ldr     x9, [sp, #112]
+    add     x9, x9, #1
+    str     x9, [sp, #112]
+    b       .Ltf_layer_lp
+
+.Ltf_layers_done:
+    ldr     x9, [sp, #104]
+    cbz     x9, .Ltf_done
+    ldr     x0, [x19, #CTX_BUF_X]
+    ldr     x1, [x19, #CTX_BUF_X]
+    ldr     x2, [x19, #CTX_FINAL_NORM_PTR]
+    ldr     x3, [x19, #CTX_DIM]
+    ldr     s0, [x19, #CTX_RMS_EPS]
+    bl      rmsnorm_avx2
+    ldr     x0, [x19, #CTX_EMB_PTR]
+    ldr     x1, [x19, #CTX_BUF_X]
+    ldr     x2, [x19, #CTX_BUF_LOGITS]
+    ldr     x3, [x19, #CTX_VOCAB_SIZE]
+    ldr     x4, [x19, #CTX_DIM]
+    bl      tp_matmul_q8_0
+
+.Ltf_done:
+    ldp     x19, x20, [sp, #0]
+    ldp     x21, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x25, x26, [sp, #48]
+    ldp     x27, x28, [sp, #64]
+    ldr     x30, [sp, #80]
+    add     sp, sp, #224
+    ret
+
+# ----------------------------------------------------------------------------
+# void gqa_attn_range(uint64 layer_kv_base, uint64 pos, uint64 packed,
+#                     uint64 h0, uint64 h1)
+# x0=base, x1=pos, x2=(gqa_ratio<<32)|att_scale_bits, x3=h0, x4=h1
+# ----------------------------------------------------------------------------
+gqa_attn_range:
+    sub     sp, sp, #160
+    stp     x19, x20, [sp, #0]
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x28, [sp, #64]
+    str     x30, [sp, #80]
+    // [sp,#88] scale bits, #96 kvbase, #104 q_head, #112 kptr,
+    // #120 scores, #128 vptr, #136 att_head, #144 head_bytes
+
+    mov     x21, x0                     // layer_kv_base
+    mov     x20, x1                     // pos
+    mov     x22, x3                     // h0
+    mov     x24, x4                     // h1
+    str     w2, [sp, #88]               // att_scale bits
+    lsr     x9, x2, #32
+    mov     x23, x9                     // gqa_ratio
+    ldr     x19, =g_ctx
+    ldr     x9, [x19, #CTX_HEAD_DIM]
+    lsl     x9, x9, #2
+    mov     x26, x9                     // head_bytes
+    str     x26, [sp, #144]
+    ldr     x10, [x19, #CTX_MAX_SEQ]
+    mul     x25, x10, x26               // kv_head_stride
+
+    mov     x27, x22
+.Lgqa_hlp:
+    cmp     x27, x24
+    b.hs    .Lgqa_hdone
+
+    udiv    x9, x27, x23                // kv_h
+    mul     x9, x9, x25
+    add     x9, x9, x21
+    str     x9, [sp, #96]
+    ldr     x10, [x19, #CTX_BUF_Q]
+    mul     x11, x27, x26
+    add     x11, x10, x11
+    str     x11, [sp, #104]
+    ldr     x10, [x19, #CTX_BUF_K_CACHE]
+    add     x10, x10, x9
+    str     x10, [sp, #112]
+    ldr     x10, [x19, #CTX_BUF_V_CACHE]
+    add     x10, x10, x9
+    str     x10, [sp, #128]
+    ldr     x10, [x19, #CTX_BUF_ATT_SCR]
+    ldr     x11, [x19, #CTX_MAX_SEQ]
+    mul     x11, x27, x11
+    lsl     x11, x11, #2
+    add     x10, x10, x11
+    str     x10, [sp, #120]
+    ldr     x10, [x19, #CTX_BUF_ATT_OUT]
+    mul     x11, x27, x26
+    add     x10, x10, x11
+    str     x10, [sp, #136]
+
+    mov     x28, #0
+.Lgqa_sc_lp:
+    cmp     x28, x20
+    b.hi    .Lgqa_sc_done
+    ldr     x0, [sp, #104]
+    ldr     x1, [sp, #112]
+    ldr     x2, [x19, #CTX_HEAD_DIM]
+    bl      dot_f32_avx2
+    ldr     s1, [sp, #88]
+    fmul    s0, s0, s1
+    ldr     x9, [sp, #120]
+    str     s0, [x9, x28, lsl #2]
+    ldr     x9, [sp, #112]
+    add     x9, x9, x26
+    str     x9, [sp, #112]
+    add     x28, x28, #1
+    b       .Lgqa_sc_lp
+.Lgqa_sc_done:
+    ldr     x0, [sp, #120]
+    mov     x1, x20
+    add     x1, x1, #1
+    bl      softmax_avx2
+
+    ldr     x9, [sp, #136]
+    movi    v0.4s, #0
+    mov     x10, #0
+.Lgqa_zero_lp:
+    cmp     x10, x26
+    b.hs    .Lgqa_v_lp
+    str     q0, [x9, x10]
+    add     x10, x10, #16
+    b       .Lgqa_zero_lp
+
+.Lgqa_v_lp:
+    mov     x28, #0
+.Lgqa_v_acc:
+    cmp     x28, x20
+    b.hi    .Lgqa_hnext
+    ldr     x9, [sp, #120]
+    ldr     s0, [x9, x28, lsl #2]
+    ldr     x0, [sp, #136]
+    ldr     x1, [sp, #128]
+    ldr     x2, [x19, #CTX_HEAD_DIM]
+    bl      saxpy_f32_avx2
+    ldr     x9, [sp, #128]
+    add     x9, x9, x26
+    str     x9, [sp, #128]
+    add     x28, x28, #1
+    b       .Lgqa_v_acc
+.Lgqa_hnext:
+    add     x27, x27, #1
+    b       .Lgqa_hlp
+
+.Lgqa_hdone:
+    ldp     x19, x20, [sp, #0]
+    ldp     x21, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x25, x26, [sp, #48]
+    ldp     x27, x28, [sp, #64]
+    ldr     x30, [sp, #80]
+    add     sp, sp, #160
+    ret
+
 .ltorg
 
 .section .rodata
@@ -358,6 +803,7 @@ model_free:
 .Lmsg_mmap:  .asciz "model_init: mmap failed\n"
 .Lmsg_hdr:   .asciz "model_init: bad .asmbin header\n"
 .Lmsg_arena: .asciz "model_init: arena mmap failed\n"
+.Lt_one:    .float 1.0
 
 .section .bss
 .balign 64
