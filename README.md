@@ -134,6 +134,8 @@ make arm64-check    # Smoke, scalar math, SIMD math, thread pool, model-header, 
 
 `make arm64-check` also verifies a minimum `aarch64/*.S` line count as a conservative size/parity sanity signal.
 
+**Tested on NVIDIA DGX Spark** (`aarch64`, Cortex-X925/A725, Linux 7.0.0-1025-nvidia): `make arm64-check` passes — scalar math, SIMD math, thread pool, model header, ELF sanity — plus 1-thread inference smoke (~16 tok/s prefill, ~12 tok/s decode) and the x86->AArch64 parity harness.
+
 ---
 
 ## Repository Layout
