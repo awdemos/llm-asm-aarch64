@@ -39,10 +39,10 @@ sys_openat_ro:
     mov     x10, AT_FDCWD
     mov     x11, O_RDONLY
     mov     x8, SYS_openat
-    mov     x0, x10
-    mov     x1, x11
-    mov     x2, #0
-    mov     x3, x9
+    mov     x0, x10                     // dirfd = AT_FDCWD
+    mov     x1, x9                      // pathname
+    mov     x2, x11                     // flags = O_RDONLY
+    mov     x3, #0                      // mode
     SYSCALL SYS_openat
     ret
 
@@ -54,10 +54,10 @@ sys_openat_wr:
     mov     x11, O_WRONLY_CREAT_TR
     mov     x12, MODE_0644
     mov     x8, SYS_openat
-    mov     x0, x10
-    mov     x1, x11
-    mov     x2, x12
-    mov     x3, x9
+    mov     x0, x10                     // dirfd = AT_FDCWD
+    mov     x1, x9                      // pathname
+    mov     x2, x11                     // flags
+    mov     x3, x12                     // mode
     SYSCALL SYS_openat
     ret
 
