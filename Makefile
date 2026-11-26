@@ -2,6 +2,10 @@ NASM    := nasm
 LD      := ld
 OBJCOPY := objcopy
 
+AARCH64_AS   ?= as
+AARCH64_LD   ?= ld
+ARM64_BUILD  := build/arm64
+
 LDFLAGS := --gc-sections -s -z noexecstack -z noseparate-code
 BUILD   := build
 
@@ -76,7 +80,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check arm64-smoke check-all clean
 
 all: inference $(TEST) os train
 
@@ -173,6 +177,17 @@ train-check: $(TRAIN_TARGET)
 	readelf -d $(TRAIN_TARGET) || true
 	readelf -S $(TRAIN_TARGET)
 	wc -l $(P3_DIR)/*.asm $(P3_DIR)/*.inc
+
+# --- Native AArch64 (AArch64 NEON port) Targets ---
+$(ARM64_BUILD):
+	mkdir -p $(ARM64_BUILD)
+
+$(ARM64_BUILD)/%.o: aarch64/%.S | $(ARM64_BUILD)
+	$(AARCH64_AS) -I aarch64/ $< -o $@
+
+arm64-smoke: $(ARM64_BUILD)/smoke.o
+	$(AARCH64_LD) $< -o $(ARM64_BUILD)/smoke
+	./$(ARM64_BUILD)/smoke
 
 check-all: check os-check train-check
 
