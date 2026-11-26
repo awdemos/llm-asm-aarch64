@@ -58,25 +58,44 @@ dequant_row_q8_0:
     lsl     x13, x11, #7                // out byte offset
     add     x14, x0, x12
     ldr     q16, [x14]
-    sxtl    v5.8h, v16.8b
-    sxtl2   v6.8h, v16.16b
+    ldr     q17, [x14, #16]
+    sxtl    v5.8h, v16.8b               // bytes 0..7  -> 8 int16
+    sxtl2   v6.8h, v16.16b              // bytes 8..15 -> 8 int16
+    sxtl    v10.8h, v17.8b              // bytes 16..23
+    sxtl2   v11.8h, v17.16b             // bytes 24..31
     sxtl    v0.4s, v5.4h
     sxtl2   v1.4s, v5.8h
     sxtl    v2.4s, v6.4h
     sxtl2   v3.4s, v6.8h
+    sxtl    v12.4s, v10.4h
+    sxtl2   v13.4s, v10.8h
+    sxtl    v14.4s, v11.4h
+    sxtl2   v15.4s, v11.8h
     scvtf   v0.4s, v0.4s
     scvtf   v1.4s, v1.4s
     scvtf   v2.4s, v2.4s
     scvtf   v3.4s, v3.4s
+    scvtf   v12.4s, v12.4s
+    scvtf   v13.4s, v13.4s
+    scvtf   v14.4s, v14.4s
+    scvtf   v15.4s, v15.4s
     fmul    v0.4s, v0.4s, v4.4s
     fmul    v1.4s, v1.4s, v4.4s
     fmul    v2.4s, v2.4s, v4.4s
     fmul    v3.4s, v3.4s, v4.4s
+    fmul    v12.4s, v12.4s, v4.4s
+    fmul    v13.4s, v13.4s, v4.4s
+    fmul    v14.4s, v14.4s, v4.4s
+    fmul    v15.4s, v15.4s, v4.4s
     add     x15, x1, x13
     str     q0, [x15], #16
     str     q1, [x15], #16
     str     q2, [x15], #16
-    str     q3, [x15]
+    str     q3, [x15], #16
+    str     q12, [x15], #16
+    str     q13, [x15], #16
+    str     q14, [x15], #16
+    str     q15, [x15]
     add     x11, x11, #1
     b       .Ldeq_lp
 .Ldeq_done:
@@ -201,12 +220,14 @@ quantize_x_q8_0:
 // vfmadd231ps, preserving the x86 integer reduction order.
 // ----------------------------------------------------------------------------
 .macro DOT32 QOFF, WOFF, ACCLO, ACCHI, SCALE
-    ldr     q16, [x21, #\QOFF]
-    ldr     q17, [x21, #(\QOFF+16)]
+    add     x27, x21, x25              // dynamic 128-byte block base
+    add     x28, x23, x25
+    ldr     q16, [x27, #\QOFF]
+    ldr     q17, [x27, #(\QOFF+16)]
     abs     v18.16b, v16.16b
     abs     v19.16b, v17.16b
-    ldr     q20, [x23, #\WOFF]
-    ldr     q21, [x23, #(\WOFF+16)]
+    ldr     q20, [x28, #\WOFF]
+    ldr     q21, [x28, #(\WOFF+16)]
 
     // half A: apply sign(q) to w
     cmlt    v22.16b, v16.16b, #0
@@ -222,20 +243,32 @@ quantize_x_q8_0:
     bic     v21.16b, v22.16b, v23.16b
 
     // vpmaddubsw + vpmaddwd for half A:
-    // smull/smlal2 -> 8x int16 pairwise products, saddlp -> 4x int32
-    // sums of adjacent pairs (exactly x86 vpmaddwd); no int16 saturation.
+    // x86 first forms 8 adjacent-pair i16 sums from the 16 bytes, then adds
+    // adjacent pairs of those into 4 i32 lanes.  Mirror that grouping:
+    // smull/smull2 -> 8 products per 8-byte half, saddlp -> 4 pair sums per
+    // half (i32), addp -> bytes 0..3 / 4..7 and 8..11 / 12..15, then combine.
     smull   v24.8h, v18.8b, v20.8b
-    smlal2  v24.8h, v18.16b, v20.16b
-    saddlp  v27.4s, v24.8h
-    scvtf   v27.4s, v27.4s
-    fmla    \ACCLO\().4s, v27.4s, \SCALE\().4s
+    smull2  v25.8h, v18.16b, v20.16b
+    saddlp  v24.4s, v24.8h
+    saddlp  v25.4s, v25.8h
+    addp    v24.4s, v24.4s, v24.4s
+    addp    v25.4s, v25.4s, v25.4s
+    ins     v24.s[2], v25.s[0]
+    ins     v24.s[3], v25.s[1]
+    scvtf   v24.4s, v24.4s
+    fmla    \ACCLO\().4s, v24.4s, \SCALE\().4s
 
     // half B
     smull   v24.8h, v19.8b, v21.8b
-    smlal2  v24.8h, v19.16b, v21.16b
-    saddlp  v27.4s, v24.8h
-    scvtf   v27.4s, v27.4s
-    fmla    \ACCHI\().4s, v27.4s, \SCALE\().4s
+    smull2  v25.8h, v19.16b, v21.16b
+    saddlp  v24.4s, v24.8h
+    saddlp  v25.4s, v25.8h
+    addp    v24.4s, v24.4s, v24.4s
+    addp    v25.4s, v25.4s, v25.4s
+    ins     v24.s[2], v25.s[0]
+    ins     v24.s[3], v25.s[1]
+    scvtf   v24.4s, v24.4s
+    fmla    \ACCHI\().4s, v24.4s, \SCALE\().4s
 .endm
 
 .macro DOT32_DYN ACCLO, ACCHI, SCALE
@@ -263,20 +296,32 @@ quantize_x_q8_0:
     bic     v21.16b, v22.16b, v23.16b
 
     // vpmaddubsw + vpmaddwd for half A:
-    // smull/smlal2 -> 8x int16 pairwise products, saddlp -> 4x int32
-    // sums of adjacent pairs (exactly x86 vpmaddwd); no int16 saturation.
+    // x86 first forms 8 adjacent-pair i16 sums from the 16 bytes, then adds
+    // adjacent pairs of those into 4 i32 lanes.  Mirror that grouping:
+    // smull/smull2 -> 8 products per 8-byte half, saddlp -> 4 pair sums per
+    // half (i32), addp -> bytes 0..3 / 4..7 and 8..11 / 12..15, then combine.
     smull   v24.8h, v18.8b, v20.8b
-    smlal2  v24.8h, v18.16b, v20.16b
-    saddlp  v27.4s, v24.8h
-    scvtf   v27.4s, v27.4s
-    fmla    \ACCLO\().4s, v27.4s, \SCALE\().4s
+    smull2  v25.8h, v18.16b, v20.16b
+    saddlp  v24.4s, v24.8h
+    saddlp  v25.4s, v25.8h
+    addp    v24.4s, v24.4s, v24.4s
+    addp    v25.4s, v25.4s, v25.4s
+    ins     v24.s[2], v25.s[0]
+    ins     v24.s[3], v25.s[1]
+    scvtf   v24.4s, v24.4s
+    fmla    \ACCLO\().4s, v24.4s, \SCALE\().4s
 
     // half B
     smull   v24.8h, v19.8b, v21.8b
-    smlal2  v24.8h, v19.16b, v21.16b
-    saddlp  v27.4s, v24.8h
-    scvtf   v27.4s, v27.4s
-    fmla    \ACCHI\().4s, v27.4s, \SCALE\().4s
+    smull2  v25.8h, v19.16b, v21.16b
+    saddlp  v24.4s, v24.8h
+    saddlp  v25.4s, v25.8h
+    addp    v24.4s, v24.4s, v24.4s
+    addp    v25.4s, v25.4s, v25.4s
+    ins     v24.s[2], v25.s[0]
+    ins     v24.s[3], v25.s[1]
+    scvtf   v24.4s, v24.4s
+    fmla    \ACCHI\().4s, v24.4s, \SCALE\().4s
 .endm
 
 // ----------------------------------------------------------------------------
@@ -489,18 +534,18 @@ dot_f32_avx2:
     add     x10, x10, #128
     b       .Ldot_lp
 .Ldot_red:
+    // Match x86 vaddps/vhaddps association: low and high 128-bit halves are
+    // added elementwise before horizontal reduction.  v0/v4 hold the low/high
+    // halves of ymm0, v1/v5 of ymm1, v2/v6 of ymm2, v3/v7 of ymm3.
     fadd    v0.4s, v0.4s, v1.4s
     fadd    v4.4s, v4.4s, v5.4s
     fadd    v2.4s, v2.4s, v3.4s
     fadd    v6.4s, v6.4s, v7.4s
     fadd    v0.4s, v0.4s, v2.4s
     fadd    v4.4s, v4.4s, v6.4s
+    fadd    v0.4s, v0.4s, v4.4s
     faddp   v0.4s, v0.4s, v0.4s
     faddp   v0.4s, v0.4s, v0.4s
-    faddp   v4.4s, v4.4s, v4.4s
-    faddp   v4.4s, v4.4s, v4.4s
-    mov     s1, v4.s[0]
-    fadd    s0, s0, s1
     ret
 
 // ----------------------------------------------------------------------------

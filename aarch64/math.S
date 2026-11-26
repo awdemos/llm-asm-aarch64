@@ -479,13 +479,14 @@ softmax_avx2:
     b.hi    .Lsm_exp_reduce
     add     x11, x19, x21, lsl #2
     ldr     q0, [x11]
-    ldr     q1, [x11, #16]
+    ldr     q6, [x11, #16]
     fsub    v0.4s, v0.4s, v16.4s
-    fsub    v1.4s, v1.4s, v16.4s
+    fsub    v6.4s, v6.4s, v16.4s
     bl      fast_expf_avx2
     str     q0, [x11]
     fadd    v17.4s, v17.4s, v0.4s
-    mov     v0.16b, v1.16b
+    // fast_expf_avx2 clobbers v0..v5, so the second half must live in v6+.
+    mov     v0.16b, v6.16b
     bl      fast_expf_avx2
     str     q0, [x11, #16]
     fadd    v18.4s, v18.4s, v0.4s
@@ -495,8 +496,7 @@ softmax_avx2:
     fadd    v17.4s, v17.4s, v18.4s
     faddp   v17.4s, v17.4s, v17.4s
     faddp   v17.4s, v17.4s, v17.4s
-    str     s17, [sp, #16]
-    ldr     s19, [sp, #16]
+    fmov    s19, s17
 
 .Lsm_tail:
     cmp     x21, x20
@@ -613,7 +613,7 @@ vec_add_avx2:
     str     q1, [x11, #16]
     str     q2, [x11, #32]
     str     q3, [x11, #48]
-    add     x10, x10, #128
+    add     x10, x10, #64
     b       .Lvecadd_lp
 .Lvecadd_done:
     ret
