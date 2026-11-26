@@ -80,7 +80,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check arm64-smoke arm64-test-math-scalar arm64-test-math check-all clean
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads check-all clean
 
 all: inference $(TEST) os train
 
@@ -196,6 +196,10 @@ arm64-test-math-scalar: $(ARM64_BUILD)/test_math_scalar.o $(ARM64_BUILD)/syscall
 arm64-test-math: $(ARM64_BUILD)/test_math.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o
 	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_math
 	python3 scripts/test_math.py $(ARM64_BUILD)/test_math
+
+arm64-test-threads: $(ARM64_BUILD)/test_threads.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o $(ARM64_BUILD)/threads.o
+	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_threads
+	python3 scripts/check_threads_aarch64.py
 
 check-all: check os-check train-check
 
