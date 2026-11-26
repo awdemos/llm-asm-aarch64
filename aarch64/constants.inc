@@ -13,7 +13,7 @@
 .equ SYS_clone,          220
 .equ SYS_exit,           93
 .equ SYS_futex,          98
-.equ SYS_clock_gettime, 228
+.equ SYS_clock_gettime, 113
 .equ SYS_exit_group,     94
 .equ SYS_openat,         56
 
