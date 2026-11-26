@@ -123,6 +123,19 @@ Full training, live Braille TUI, checkpoint chat loop, and PyTorch gradient chec
 
 ---
 
+## AArch64 NEON Port
+
+`aarch64/` is a parallel native AArch64 GNU-as port of the Phase 1 inference engine, keeping the `.asmbin` format, CLI, and tests unchanged. The existing x86-64 sources and targets are separate and unmodified.
+
+```bash
+make arm64          # Build build/asm-llm-aarch64
+make arm64-check    # Smoke, scalar math, SIMD math, thread pool, model-header, ELF sanity
+```
+
+`make arm64-check` also verifies a minimum `aarch64/*.S` line count as a conservative size/parity sanity signal.
+
+---
+
 ## Repository Layout
 
 ```text
@@ -141,6 +154,12 @@ llm.asm/
 │   ├── threads.asm                # Zero-libc Linux clone() + hybrid spin/futex thread pool (matmul + GQA attn)
 │   ├── tokenizer.asm              # Fibonacci-hashed BPE encoder, UTF-8 decoder, Qwen3 chat template
 │   └── transformer.asm            # Full 28-layer Qwen3 forward pass (v1/v2 auto-detect, contiguous KV, parallel GQA)
+├── aarch64/                       # Native AArch64 GNU-as Phase 1 port (NEON)
+│   ├── main.S                     # CLI, REPL, /clear, /think, /quit, unknown-command guard
+│   ├── transformer.S              # 28-layer forward pass + validated .asmbin model/tokenizer/context layout
+│   ├── tokenizer.S                # BPE encoder with clamped max token count, chat template
+│   ├── math.S / matmul.S / threads.S / syscalls.S / smoke.S / test_math.S / test_threads.S / test_model.S
+│   └── constants.inc               # AArch64 syscall numbers + .asmbin/context/tokenizer constants
 ├── 01-qwen3-inference/            # Phase 1: 14 KB static Linux ELF inference engine + --chat (1,251 lines)
 │   ├── README.md
 │   ├── main.asm
