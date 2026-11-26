@@ -90,7 +90,11 @@ model_init:
     cmp     x23, #0
     b.lt    .Lerr_mmap
 
-    // Verify header magic, version and exact file size
+    // File must be at least one header before any header read
+    cmp     x24, #128
+    b.lo    .Lerr_bad_hdr
+
+// Verify header magic, version and exact file size
     ldr     w9, [x23, #HDR_MAGIC]
     ldr     w10, =ASMBIN_MAGIC
     cmp     w9, w10
@@ -104,6 +108,97 @@ model_init:
     ldr     x9, [x23, #HDR_FILE_SIZE]
     cmp     x9, x24
     b.ne    .Lerr_bad_hdr
+
+    // ---- F3: validate layout offsets/regions against file size ----
+    ldr     w9, [x23, #HDR_N_HEADS]
+    cbz     w9, .Lerr_bad_hdr
+    ldr     w10, [x23, #HDR_N_KV_HEADS]
+    cbz     w10, .Lerr_bad_hdr
+    ldr     w11, [x23, #HDR_HEAD_DIM]
+    cbz     w11, .Lerr_bad_hdr
+    ldr     w12, [x23, #HDR_DIM]
+    cbz     w12, .Lerr_bad_hdr
+    ldr     w13, [x23, #HDR_HIDDEN_DIM]
+    cbz     w13, .Lerr_bad_hdr
+    ldr     w14, [x23, #HDR_N_LAYERS]
+    cbz     w14, .Lerr_bad_hdr
+    ldr     w15, [x23, #HDR_VOCAB_SIZE]
+    cbz     w15, .Lerr_bad_hdr
+    cmp     w15, #1048576
+    b.hi    .Lerr_bad_hdr
+
+    // Tokenizer region: inner-header offsets must fit; B2T/offsets/HT regions must fit
+    ldr     x16, [x23, #HDR_OFF_TOKENIZER]
+    cmp     x16, #128
+    b.lo    .Lerr_bad_hdr
+    cmp     x16, x24
+    b.hi    .Lerr_bad_hdr
+    add     x12, x23, x16                   // tokenizer blob base
+    sub     x13, x24, x16                   // remaining bytes after tokenizer start
+    ldr     x14, [x12]                      // off_byte_to_tok
+    ldr     x15, [x12, #8]                  // off_tok_offsets
+    ldr     x16, [x12, #24]                 // off_merge_ht
+    cmp     x14, #64
+    b.lo    .Lerr_bad_hdr                   // B2T starts after inner header
+    cmp     x14, x13
+    b.hi    .Lerr_bad_hdr
+    cmp     x15, x13
+    b.hi    .Lerr_bad_hdr
+    cmp     x16, x13
+    b.hi    .Lerr_bad_hdr
+    add     x14, x14, #1024                 // B2T end (256 u32)
+    cmp     x14, x13
+    b.hi    .Lerr_bad_hdr
+    cmp     x15, x14
+    b.lo    .Lerr_bad_hdr                   // offsets region after B2T
+    ldr     w14, [x23, #HDR_VOCAB_SIZE]    // vocab (w15 holds off_tok_offsets now)
+    uxtw x14, w14
+    add     x14, x14, #1
+    lsl     x14, x14, #2
+    add     x15, x15, x14                   // offsets region end
+    cmp     x15, x13
+    b.hi    .Lerr_bad_hdr
+    add     x16, x16, #8388608              // HT region end (524288 x 16 B)
+    cmp     x16, x13
+    b.hi    .Lerr_bad_hdr
+
+    // Embed region: sane offset, strictly before layers
+    ldr     x14, [x23, #HDR_OFF_EMBED]
+    cmp     x14, #128
+    b.lo    .Lerr_bad_hdr
+    cmp     x14, x24
+    b.hi    .Lerr_bad_hdr
+
+    // Layers region: n_layers * layer_stride must fit
+    ldr     x15, [x23, #HDR_OFF_LAYERS]
+    cmp     x15, #128
+    b.lo    .Lerr_bad_hdr
+    cmp     x15, x24
+    b.hi    .Lerr_bad_hdr
+    cmp     x14, x15
+    b.hs    .Lerr_bad_hdr                   // embed must precede layers
+    sub     x12, x24, x15                   // remaining after off_layers
+    ldr     w14, [x23, #HDR_N_LAYERS]     // n_layers
+    uxtw x16, w14                    // n_layers
+    udiv    x12, x12, x16                   // max bytes per layer
+    ldr     x17, [x23, #HDR_LAYER_STRIDE]
+    cbz     x17, .Lerr_bad_hdr
+    cmp     x17, x12
+    b.hi    .Lerr_bad_hdr
+    mul     x12, x17, x16                   // layers total size (bounded)
+    add     x12, x12, x15                   // layers end
+
+    // Final-norm region: follows layers and fits
+    ldr     x14, [x23, #HDR_OFF_FINAL_NORM]
+    cmp     x14, x12
+    b.lo    .Lerr_bad_hdr
+    cmp     x14, x24
+    b.hi    .Lerr_bad_hdr
+    ldr     w15, [x23, #HDR_DIM]
+    lsl     x15, x15, #2                    // dim * 4
+    add     x15, x15, x14                   // final-norm region end
+    cmp     x15, x24
+    b.hi    .Lerr_bad_hdr
 
     // FP16 scales when flag 4 is set, or unconditionally for version 2
     mov     x20, #0
