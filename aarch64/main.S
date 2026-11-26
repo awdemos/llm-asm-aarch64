@@ -309,25 +309,25 @@ _start:
     cmp     x0, #0
     b.lt    .shutdown
 
-    ldr     x12, =g_line_buf
+    ldr     x22, =g_line_buf
 .trim_lead:
-    ldrb    w9, [x12]
+    ldrb    w9, [x22]
     cmp     w9, #32
     b.eq    .adv_lead
     cmp     w9, #9
     b.eq    .adv_lead
     b       .trim_tail
 .adv_lead:
-    add     x12, x12, #1
+    add     x22, x22, #1
     b       .trim_lead
 .trim_tail:
-    mov     x0, x12
+    mov     x0, x22
     bl      str_len
     cbz     x0, .chat_loop
-    add     x13, x12, x0
+    add     x13, x22, x0
     sub     x13, x13, #1
 .tt_lp:
-    cmp     x13, x12
+    cmp     x13, x22
     b.lo    .chk_chat_cmd
     ldrb    w9, [x13]
     cmp     w9, #32
@@ -341,31 +341,31 @@ _start:
     b       .tt_lp
 
 .chk_chat_cmd:
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_quit
     bl      str_eq
     cbnz    w0, .shutdown
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_exit_slash
     bl      str_eq
     cbnz    w0, .shutdown
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_exit
     bl      str_eq
     cbnz    w0, .shutdown
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_clear
     bl      str_eq
     cbnz    w0, .do_clear
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_new
     bl      str_eq
     cbnz    w0, .do_clear
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_reset
     bl      str_eq
     cbnz    w0, .do_clear
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_think
     bl      str_eq
     cbz     w0, .chk_cmd_nothink
@@ -377,14 +377,22 @@ _start:
     bl      write_cstr
     b       .chat_loop
 .chk_cmd_nothink:
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, =cmd_nothink
     bl      str_eq
-    cbz     w0, .chat_infer
+    cbz     w0, .chk_unknown_slash
     ldr     x9, =opt_think
     str     wzr, [x9]
     mov     x0, #2
     ldr     x1, =msg_think_off
+    bl      write_cstr
+    b       .chat_loop
+.chk_unknown_slash:
+    ldrb    w10, [x22]
+    cmp     w10, #47                       // '/'
+    b.ne     .chat_infer
+    mov     x0, #2
+    ldr     x1, =msg_unknown_cmd
     bl      write_cstr
     b       .chat_loop
 .do_clear:
@@ -401,7 +409,7 @@ _start:
     bl      write_cstr
     b       .chat_loop
 .chat_infer:
-    mov     x0, x12
+    mov     x0, x22
     ldr     x1, [x19, #CTX_BUF_PROMPT]
     mov     x2, #MAX_PROMPT_TOKENS
     ldr     x9, =opt_raw
@@ -767,9 +775,11 @@ read_stdin_line:
     mov     x19, x0
     sub     x20, x1, #1
     mov     x21, #0
+    mov     w10, #1
+    strb    w10, [sp, #40]                  // warn-once flag (1 = not yet warned)
 .rd_lp:
     mov     x0, #0
-    mov     x1, sp
+    add     x1, sp, #32
     mov     x2, #1
     mov     x8, #SYS_read
     svc     #0
@@ -777,13 +787,23 @@ read_stdin_line:
     b.eq    .rd_lp
     cmp     x0, #0
     b.le    .rd_eof
-    ldrb    w9, [sp]
+    ldrb    w9, [sp, #32]
     cmp     w9, #10
     b.eq    .rd_done
     cmp     w9, #13
     b.eq    .rd_lp
     cmp     x21, x20
-    b.hs    .rd_lp
+    b.lo    .rd_store
+    // line truncated at the cap: warn once, then keep discarding until LF/EOF
+    ldrb    w10, [sp, #40]
+    cbz     w10, .rd_skip_warn
+    strb    wzr, [sp, #40]
+    mov     x0, #2
+    ldr     x1, =.Ll_too_long
+    bl      write_cstr
+.rd_skip_warn:
+    b       .rd_lp
+.rd_store:
     strb    w9, [x19, x21]
     add     x21, x21, #1
     b       .rd_lp
@@ -904,8 +924,11 @@ msg_tps_end:    .asciz " tok/s)\n"
 msg_tps_thr:    .asciz " tok/s, threads="
 msg_ctx_lbl:    .asciz ") ctx="
 msg_close_nl:   .asciz ")\n"
+.Ll_too_long:      .asciz "[asm-llm] warning: input line too long; truncated (max 4095 bytes)\n"
+
 msg_chat_help:  .asciz "Interactive Multi-Turn Chat (/clear, /think, /nothink, /quit)\n"
 msg_chat_prompt:.asciz "\nasm-llm> "
+msg_unknown_cmd:.asciz "[asm-llm] unknown command (try /clear, /think, /nothink, /quit)\n"
 msg_chat_cleared:.asciz "[chat] history cleared (ctx=0/"
 msg_ctx_full:   .asciz "[chat] context full, resetting KV-cache\n"
 msg_think_on:   .asciz "[mode] think=1\n"

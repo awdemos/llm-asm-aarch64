@@ -182,7 +182,7 @@ train-check: $(TRAIN_TARGET)
 $(ARM64_BUILD):
 	mkdir -p $(ARM64_BUILD)
 
-$(ARM64_BUILD)/%.o: aarch64/%.S | $(ARM64_BUILD)
+$(ARM64_BUILD)/%.o: aarch64/%.S aarch64/constants.inc | $(ARM64_BUILD)
 	$(AARCH64_AS) -I aarch64/ $< -o $@
 
 arm64-smoke: $(ARM64_BUILD)/smoke.o
@@ -208,10 +208,14 @@ arm64-test-model: $(ARM64_BUILD)/test_model.o $(ARM64_BUILD)/syscalls.o $(ARM64_
 arm64: $(ARM64_BUILD)/main.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o $(ARM64_BUILD)/threads.o $(ARM64_BUILD)/tokenizer.o $(ARM64_BUILD)/transformer.o
 	$(AARCH64_LD) $^ -o build/asm-llm-aarch64
 
-arm64-check: arm64 arm64-test-math arm64-test-threads arm64-test-model
+arm64-check: arm64 arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads arm64-test-model
 	ls -la build/asm-llm-aarch64 $(ARM64_BUILD)/test_math
 	file build/asm-llm-aarch64
 	readelf -d build/asm-llm-aarch64 || true
+	@lines=$$(wc -l aarch64/*.S | tail -1 | awk '{print $$1}'); \
+		test "$$lines" -ge 4500 || { echo "FAIL: expected >=4500 lines of aarch64/*.S, got $$lines" >&2; exit 1; }; \
+		echo "line-count sanity ok: $$lines lines in aarch64/*.S"
+
 
 check-all: check os-check train-check
 
