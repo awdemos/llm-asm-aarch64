@@ -151,9 +151,8 @@ sys_clock_ns:
     mov     x1, sp
     SYSCALL SYS_clock_gettime
     ldr     x9, [sp]
-    mov     x10, #1000
-    movk     x10, #2762, lsl #16
-    movk     x10, #953, lsl #32
+    mov     x10, #0xCA00
+    movk     x10, #0x3B9A, lsl #16
     mul     x9, x9, x10
     ldr     x10, [sp, #8]
     add     x0, x9, x10
@@ -203,7 +202,7 @@ str_eq_ne:
 # uint64 parse_u64(const char *s)
 # Parses unsigned decimal integer until non-digit.
 parse_u64:
-    mov     x9, x0
+    mov     x9, #0
     mov     x10, x0
 parse_u64_loop:
     ldrb    w11, [x10]
@@ -290,8 +289,8 @@ write_cstr:
 # void write_u64(int fd, uint64 val)
 write_u64:
     stp     x19, x20, [sp, #-16]!
-    sub     sp, sp, #64
-    str     x30, [sp, #56]
+    sub     sp, sp, #96
+    str     x30, [sp, #88]
     mov     x19, x0
     mov     x20, x1
     mov     x9, sp
@@ -325,8 +324,8 @@ write_u64_emit:
     add     x15, x15, #63
     sub     x2, x15, x9
     bl      sys_write_all
-    ldr     x30, [sp, #56]
-    add     sp, sp, #64
+    ldr     x30, [sp, #88]
+    add     sp, sp, #96
     ldp     x19, x20, [sp], #16
     ret
 
