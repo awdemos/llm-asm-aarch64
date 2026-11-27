@@ -1,23 +1,30 @@
 # llm.asm
 
-**Three complete LLM projects written in 100% pure x86-64 NASM assembly.**
-Zero C, zero C++, zero Rust, zero libc, zero libm, zero runtime dependencies.
+**Three LLM projects written in 100% pure assembly.** Zero C, zero C++, zero Rust, zero libc, zero libm, zero runtime dependencies.
 
-Assembled directly with `nasm` and linked with `ld`. Every math kernel (`expf`, `sincosf`, `RMSNorm`, `RoPE`, `SiLU`, `Softmax`), AVX2+FMA+F16C GEMM/GEMV engine, BPE tokenizer, `clone()`/`futex()` thread pool, bare-metal SMP kernel, analytical backward pass, AdamW optimizer, and live Unicode Braille TUI is hand-written x86-64 assembly (`17,252` lines total across all three projects).
+**The shipping target is AArch64** (GNU-as + NEON): the Phase 1 inference engine is fully ported and verified on NVIDIA DGX Spark (Cortex-X925/A725); the Phase 2 bare-metal OS is being ported to AArch64 (see `02-baremetal-os/aarch64/`). The x86-64 sources and binaries remain in this repo as a verified baseline.
+
+The x86-64 baseline is hand-written `nasm` assembly (`17,252` lines: math kernels, AVX2+FMA+F16C GEMM/GEMV, BPE tokenizer, thread pool, bare-metal SMP kernel, analytical backward pass, AdamW, Braille TUI).
 
 ## The Trilogy
+
+**Block status — ship target is AArch64.** Phase 1 engine: DONE and verified on NVIDIA DGX Spark (see AArch64 port below). Phase 2 OS: x86-64 baseline below; AArch64 port in progress. Phase 3 trainer: x86-64 baseline (not yet ported).
+
 
 | Project | Binary | Size | Deps | Key Numbers |
 |---|---|---:|---:|---|
 | **[01-qwen3-inference/](01-qwen3-inference/)** | `build/asm-llm` | **14,712 B** *(14,008 B `FAST_Q8=0`)* | **0** | Static Linux ELF running `Qwen/Qwen3-0.6B` (Q8_0, built-in BPE tokenizer, GQA + QK-Norm + RoPE + SwiGLU, single-shot & `--chat` multi-turn KV-cache REPL). **`FAST_Q8=1` (default):** **`0.99965`** cosine & **64/64** exact greedy tokens vs PyTorch FP32. |
-| **[02-baremetal-os/](02-baremetal-os/)** | `build/asm-llm-os.elf` | **24,252 B** *(23,612 B `FAST_Q8=0`)* | **0** | Bootable bare-metal `Qwen3-0.6B` OS with no Linux or Windows. Multiboot 1 -> Long Mode -> AVX2/FMA/F16C -> ACPI/APIC SMP -> VGA + PS/2 + COM1 multi-turn KV-cache chat (`/clear`, `/think`, `/bench`). |
+| **[02-baremetal-os/](02-baremetal-os/)** | `build/asm-llm-os.elf` | **24,252 B** *(23,612 B `FAST_Q8=0`)* | **0** | Bootable bare-metal `Qwen3-0.6B` OS with no Linux or Windows. Multiboot 1 -> Long Mode -> AVX2/FMA/F16C -> ACPI/APIC SMP -> VGA + PS/2 + COM1 multi-turn KV-cache chat (`/clear`, `/think`, `/bench`). **x86-64 baseline; AArch64 port in progress.** |
 | **[03-minigpt-train/](03-minigpt-train/)** | `build/asm-gpt-train` | **32,944 B** | **0** | From-scratch FP32 Mini-GPT trainer and sampler. Register-blocked `6x16` AVX2+FMA SGEMM, full analytical backward pass (**`1.0000000000`** cosine across all 21 gradient tensors vs PyTorch CPU), decoupled AdamW, **27,662 train tok/s**, live 80x24 Braille TUI, `val_loss 4.19 -> 1.51` on TinyShakespeare in 4 min. |
 
 ---
 
 ## Live Output & Visual Proof
 
-### Phase 2: Booting Qwen3-0.6B Directly on Bare Metal (QEMU TCG, 4 vCPUs, AArch64)
+### Phase 2: Booting Qwen3-0.6B Directly on Bare Metal (QEMU TCG, 4 vCPUs) — x86-64 baseline
+
+*Note: the banner on this screen reads `asm-llm-aarch64` / `AArch64 NEON`, but the binary running here is still the x86-64 build — that label marks the AArch64 ship target. The Phase 2 AArch64 port is in progress; this is the last x86-64 baseline capture, not an AArch64 boot.*
+
 
 ![Bare-Metal Qwen3-0.6B OS VGA Console](assets/baremetal-vga.png)
 
@@ -109,6 +116,9 @@ Full training, live Braille TUI, checkpoint chat loop, and PyTorch gradient chec
 
 `aarch64/` is a parallel native AArch64 GNU-as port of the Phase 1 inference engine, keeping the `.asmbin` format, CLI, and tests unchanged. The existing x86-64 sources and targets are separate and unmodified.
 
+**Phase 1 — DONE, verified on NVIDIA DGX Spark** (`aarch64`, Cortex-X925/A725, Linux 7.0.0-1025-nvidia).
+**Phase 2 — in progress:** `02-baremetal-os/aarch64/` is being ported from x86-64 to AArch64. The x86-64 baseline remains available below; do not treat the x86-64 console banner as evidence of an AArch64 boot.
+
 ```bash
 make arm64          # Build build/asm-llm-aarch64
 make arm64-check    # Smoke, scalar math, SIMD math, thread pool, model-header, ELF sanity
@@ -148,7 +158,8 @@ llm.asm/
 │   ├── README.md
 │   ├── main.asm
 │   └── test_math.asm
-├── 02-baremetal-os/               # Phase 2: 24 KB bare-metal bootable LLM OS (4,167 lines)
+├── 02-baremetal-os/               # Phase 2: 24 KB bare-metal bootable LLM OS (4,167 lines, x86-64 baseline)
+│   ├── aarch64/                  # AArch64 Phase 2 port (in progress)
 │   ├── README.md
 │   ├── boot.asm                   # Multiboot 1 -> 4-level paging -> Long Mode -> AVX2/FMA -> IDT
 │   ├── drivers.asm                # COM1 115200, 80x25 Color VGA, PS/2 keyboard, PIT+RDTSC, ACPI poweroff
@@ -178,7 +189,8 @@ llm.asm/
 
 ## System Requirements
 
-- **CPU:** x86-64 with **AVX2 + FMA + F16C** (Intel Haswell / AMD Excavator or newer).
+- **Ship target (AArch64):** any AArch64 Linux machine with GNU `as`/`ld` (e.g. NVIDIA DGX Spark, Cortex-X925/A725). Phase 2 boot: `qemu-system-aarch64` on an AArch64 kernel or host.
+- **x86-64 baseline:** x86-64 with **AVX2 + FMA + F16C** (Intel Haswell / AMD Excavator or newer).
 - **Build tools:** `nasm` and GNU `binutils` (`ld`, `objcopy`).
   ```bash
   sudo apt install nasm binutils

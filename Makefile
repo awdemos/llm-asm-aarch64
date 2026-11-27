@@ -217,7 +217,28 @@ arm64-check: arm64 arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test
 		echo "line-count sanity ok: $$lines lines in aarch64/*.S"
 
 
-check-all: check os-check train-check
+# --- Native AArch64 Phase 2 (Bare-Metal OS) Targets ---
+# Phase 2 AArch64 port: boot.S + console.S + kernel.S (PL011, single-core, no MMU)
+OS64_BUILD := $(BUILD)/os-aarch64
+OS64_ELF   := $(OS64_BUILD)/asm-llm-os-aarch64.elf
+
+$(OS64_BUILD):
+	mkdir -p $(OS64_BUILD)
+
+$(OS64_BUILD)/%.o: 02-baremetal-os/aarch64/%.S 02-baremetal-os/aarch64/linker.ld | $(OS64_BUILD)
+	$(AARCH64_AS) -I 02-baremetal-os/aarch64/ $< -o $@
+
+os-aarch64: $(OS64_BUILD)/boot.o $(OS64_BUILD)/console.o $(OS64_BUILD)/kernel.o
+	$(AARCH64_LD) -T 02-baremetal-os/aarch64/linker.ld --gc-sections -s $^ -o $(OS64_ELF)
+
+os-aarch64-run: os-aarch64
+	qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 2G -smp 4 -nographic -kernel $(OS64_ELF)
+
+os-aarch64-check: os-aarch64
+	ls -la $(OS64_ELF)
+	file $(OS64_ELF)
+
+check-all: check os-check os-aarch64-check train-check
 
 clean:
 	rm -rf $(BUILD)
