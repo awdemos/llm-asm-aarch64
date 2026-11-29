@@ -2935,11 +2935,6 @@ decode_step:
     MOVL    x16, 5504
     add     x25, x25, x16          // kc
     movz    x26, #96
-    // KP cache base for taps
-    movz    x9, #TMAX
-    mul     x9, x22, x9
-    WSADD   x27, x20, W_KP
-    add     x27, x27, x9, lsl #0       // note: needs (li*TMAX + t-j)*384 computed inside
     bl      ds_conv1k
     movz    x9, #1536
     mul     x9, x22, x9

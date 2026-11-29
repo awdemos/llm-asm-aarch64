@@ -130,7 +130,7 @@ map_file:
     bl      sh_call                    // x0 = bytes not read
     add     sp, sp, #32
     cmp     x0, x23
-    b.eq    .Lmf_close                 // no progress -> bail
+    b.eq    .Lmf_rdfail                // no progress -> fatal
     mov     x23, x0
     b       .Lmf_rd
 .Lmf_close:
@@ -149,6 +149,13 @@ map_file:
     movz    x0, #2
     adrp    x1, msg_openfail
     add     x1, x1, :lo12:msg_openfail
+    bl      sh_puts
+    movz    x0, #2
+    b       exit
+.Lmf_rdfail:
+    movz    x0, #2
+    adrp    x1, msg_readfail
+    add     x1, x1, :lo12:msg_readfail
     bl      sh_puts
     movz    x0, #2
     b       exit
@@ -268,6 +275,7 @@ exit:
     .section .rodata
 msg_oom:       .asciz "needle: heap exhausted\n"
 msg_openfail:  .asciz "needle: cannot open weight file (run from needle3-asm/)\n"
+msg_readfail:  .asciz "needle: short read on weight file\n"
 msg_exit:      .asciz "needle: exit\n"
 
     .section .text

@@ -34,6 +34,8 @@ map_file:
     movz    x8, #SYS_openat
     svc     #0
     mov     x20, x0                    // fd
+    cmp     x20, #0
+    b.lt    .Lmf_err
     mov     x0, xzr
     mov     x1, x19                    // length
     movz    x2, #1                     // PROT_READ
@@ -50,6 +52,16 @@ map_file:
     ldr     x30, [sp, #16]
     ldp     x19, x20, [sp], #32
     ret
+.Lmf_err:
+    movz    x0, #2                     // stderr
+    adrp    x1, msg_mapfail
+    add     x1, x1, :lo12:msg_mapfail
+    movz    x2, #45
+    movz    x8, #SYS_write
+    svc     #0
+    movz    x0, #2
+    movz    x8, #SYS_exit
+    svc     #0
 
 // alloc(x0=bytes) -> x0 = ptr (anonymous rw mmap, zero-filled)
 alloc:
@@ -87,3 +99,7 @@ write_file:
     ldr     x30, [sp, #16]
     ldp     x19, x20, [sp], #32
     ret
+
+    .section .rodata
+msg_mapfail: .asciz "needle: cannot open weight file (run from needle3-asm/)\n"
+    .section .text
