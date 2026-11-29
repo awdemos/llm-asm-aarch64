@@ -1,6 +1,7 @@
 // ============================================================================
-// 06-arm-kernel-surgeon — M2 EL2 bootstrap: stage-2 isolation, serial HUD mux,
-// and Mode-B fault interception (hardware-breakpoint watch on a guest symbol)
+// 06-arm-kernel-surgeon — M3 EL2 bootstrap: stage-2 isolation, serial HUD mux,
+// Mode-B fault interception (hardware-breakpoint watch), and the Qwen3
+// inference engine in the loop on a second vCPU (guest frozen).
 // Boots as a raw ARM64 Image at EL2 (qemu -M virt,virtualization=on -kernel),
 // unpacks a guest bundle (stock arm64 Linux Image + initrd) from -initrd,
 // patches the QEMU-generated DTB (memory window, initrd location), and
@@ -30,10 +31,17 @@
 .equ UART_FR,           0x18
 .equ UART_FR_TXFF,      (1 << 5)
 
-.equ SURG_REGION_END,   0x42000000      // surgeon keeps [RAM base, 32 MiB)
-.equ GUEST_DTB_PA,      0x42000000
-.equ GUEST_KERNEL_PA,   0x42080000
-.equ GUEST_INITRD_PA,   0x50000000
+.include "constants.inc"
+
+.equ SURG_REGION_END,   0x80000000      // surgeon keeps [RAM base, 1 GiB):
+                                        // image, model, arena (M3)
+.equ MODEL_PA,          0x50000000      // Q8 model via QEMU -device loader
+                                        // (above QEMU's initrd staging at
+                                        // 0x48000000 to avoid overlap)
+.equ ARENA_BASE,        0x77000000      // engine heap (KV cache + scratch)
+.equ GUEST_DTB_PA,      0x80000000
+.equ GUEST_KERNEL_PA,   0x80080000
+.equ GUEST_INITRD_PA,   0x90000000
 
 .equ BUNDLE_MAGIC,      0x4E55424752555341   // "ASURGBUN" little-endian
 
@@ -75,6 +83,9 @@ _start_image:
 .balign 16
 .global _start
 _start:
+    mrs     x9, mpidr_el1
+    and     x9, x9, #0xFF               // Aff0
+    cbnz    x9, worker_entry            // CPU1+ -> surgeon worker
     mov     x19, x0                     // QEMU DTB pointer
     ldr     x9, =_stack_top
     mov     sp, x9
@@ -115,11 +126,19 @@ _start:
     msr     sctlr_el2, x9
     isb
 
+    // ---- online the surgeon worker (CPU1) via PSCI CPU_ON ----
+    // QEMU holds secondaries in reset; CPU_ON starts CPU1 at EL2 (MMU off).
+    movz    x0, #0x0003
+    movk    x0, #0x8400, lsl #16        // PSCI CPU_ON
+    movz    x1, #1                      // mpidr 1
+    ldr     x2, =worker_entry
+    movz    x3, #0
+    smc     #0
+
     // ---- M1: build stage-2 translation tables (4K granule, 40-bit IPA) ----
-    // Zero all seven tables (L0, L1, L2-low, L2-mid, L2-ecam, L3-uart,
-    // L1-high = 28 KiB).
+    // Zero all six tables (L0, L1, L2-low, L2-ecam, L3-uart, L1-high = 24 KiB).
     ldr     x9, =s2_l0
-    movz    x10, #0x700                 // 28 KiB / 16
+    movz    x10, #0x600                 // 24 KiB / 16
 .Lz_s2:
     stp     xzr, xzr, [x9], #16
     subs    x10, x10, #1
@@ -139,9 +158,8 @@ _start:
     ldr     x10, =s2_l2_low
     orr     x10, x10, #3                // table descriptor
     str     x10, [x9]                   // L1[0]   -> low 1 GiB (device)
-    ldr     x10, =s2_l2_mid
-    orr     x10, x10, #3
-    str     x10, [x9, #8]               // L1[1]   -> surgeon hole + guest RAM
+    // L1[1] stays ZERO: [0x40000000, 0x80000000) is the surgeon hole
+    // (image, model, arena) — unmapped to the guest (M3)
     movz    x10, #0x7FD                 // Normal RW block (AF, SH=inner, S2AP=RW)
     movk    x10, #0x8000, lsl #16
     str     x10, [x9, #16]              // L1[2]   = PA 0x80000000 guest RAM
@@ -185,19 +203,8 @@ _start:
     orr     x10, x10, x12
     str     x10, [x9]                   // L3[0]: PL011 page read-only
 
-    // L2-mid: [0x40000000, 0x42000000) stays ZERO (surgeon hole);
-    // [0x42000000, 0x80000000) guest RAM as Normal RW 2 MiB blocks
-    ldr     x9, =s2_l2_mid
-    movz    x11, #16
-.Ls2_mid:
-    movz    x10, #0x4000, lsl #16      // 0x40000000
-    add     x10, x10, x11, lsl #21     // PA = 0x40000000 + i * 2 MiB (identity)
-    movz    x12, #0x7FD
-    orr     x10, x10, x12
-    str     x10, [x9, x11, lsl #3]
-    add     x11, x11, #1
-    cmp     x11, #512
-    b.ne    .Ls2_mid
+    // (L2-mid removed in M3: the whole [0x40000000, 0x80000000) surgeon
+    // region is a stage-2 hole via L1[1]=0; guest RAM is L1[2]/L1[3])
 
     // L2-ecam: [0x4010000000, +256 MiB) as Device 2 MiB blocks (L2[8..135])
     ldr     x9, =s2_l2_ecam
@@ -399,6 +406,89 @@ _start:
     b       halt
 
 // ============================================================================
+// Surgeon worker (CPU1+): onlined via PSCI CPU_ON at EL2, MMU off. Sets up
+// its own stack/vectors/MMU (sharing the boot CPU's l1_table), then parks
+// waiting for work. (M3: engine init + mailbox loop arrive here.)
+// ============================================================================
+worker_entry:
+    ldr     x9, =_worker_stack_top
+    mov     sp, x9
+    adr     x9, el2_vectors
+    msr     vbar_el2, x9
+    isb
+    ldr     x9, =0x0000000000023520     // TCR: same as boot CPU
+    msr     tcr_el2, x9
+    ldr     x9, =0x000000000000FF00     // MAIR
+    msr     mair_el2, x9
+    ldr     x9, =l1_table
+    msr     ttbr0_el2, x9
+    msr     cptr_el2, xzr               // FP/SIMD on
+    isb
+    ldr     x9, =0x30C5183D             // SCTLR_EL2 RES1 | M | C | I
+    msr     sctlr_el2, x9
+    isb
+    // ---- M3: initialize the inference engine on the worker ----
+    ldr     x0, =ARENA_BASE
+    ldr     x1, =SURG_REGION_END
+    bl      shim_mem_init
+    ldr     x0, =MODEL_PA
+    ldr     x1, =MODEL_SIZE
+    mov     x2, #512                    // max_seq
+    bl      model_init
+    tst     x0, x0
+    b.mi    .Lwp_engine_fail
+    mov     x0, #1                      // single-threaded pool
+    bl      tp_init
+    adr     x9, opt_max_tok
+    movz    x10, #64
+    str     x10, [x9]
+    adr     x0, msg_engine
+    bl      puts
+    b       .Lwp_ready
+.Lwp_engine_fail:
+    adr     x0, msg_engine_fail
+    bl      puts
+.Lwp_ready:
+    adr     x9, worker_ready
+    movz    x10, #1
+    str     x10, [x9]
+    dsb     sy
+    // ---- mailbox loop: wait for an inference request from the boot CPU ----
+.Lwp_park:
+    adr     x9, mbox_cmd
+    ldr     x10, [x9]
+    cmp     x10, #1
+    b.ne    .Lwp_park
+    adr     x9, mbox_cmd
+    str     xzr, [x9]                   // ack the command
+    dsb     sy
+    // frame the decision on the HUD
+    adr     x0, msg_decision
+    bl      puts
+    // tokenize the prompt (chat template) and run greedy inference
+    adr     x0, mbox_prompt
+    bl      str_len
+    mov     x1, x0
+    adr     x0, mbox_prompt
+    adr     x1, g_prompt_toks
+    mov     x2, #MAX_PROMPT_TOKENS
+    mov     x3, xzr                     // chat mode
+    mov     x4, xzr
+    bl      tok_build_chat_prompt
+    cbz     x0, .Lwp_infer_done
+    adr     x9, g_chat_pos
+    str     xzr, [x9]                   // fresh KV-cache
+    bl      run_inference
+.Lwp_infer_done:
+    adr     x0, msg_decision_end
+    bl      puts
+    adr     x9, mbox_done
+    movz    x10, #1
+    str     x10, [x9]
+    dsb     sy
+    b       .Lwp_park
+
+// ============================================================================
 // fdt_walk(x0 = dtb, x1 = collect_only)
 // Walks the FDT; collects linux,initrd-start/end into globals (pass 1) or
 // patches /memory reg + /chosen initrd props in place (pass 2).
@@ -433,8 +523,21 @@ fdt_walk:
     b       .Lw_done                    // FDT_END
 .Lw_begin:
     mov     x25, x20                    // node name
-    cmp     x22, #1                     // children of root only
+    cmp     x22, #1                     // children of root: chosen/memory
+    b.eq    .Lw_d1
+    cmp     x22, #2                     // grandchildren: /cpus/cpu@N
     b.ne    .Lw_deep
+    bic     x23, x23, #4                // clear cpu flag at each depth-2 node
+    mov     x0, x25
+    adr     x1, s_cpu
+    bl      strprefix
+    cbz     w0, .Lw_deep
+    ldrb    w9, [x25, #4]               // char after "cpu@"
+    cmp     w9, #'0'
+    b.eq    .Lw_deep                    // cpu@0 = the guest's CPU, leave it
+    orr     x23, x23, #4                // cpu@N (N>0): surgeon worker
+    b       .Lw_deep
+.Lw_d1:
     mov     x0, x25
     adr     x1, s_chosen
     bl      streq
@@ -474,6 +577,21 @@ fdt_walk:
     add     x20, x20, #3
     and     x20, x20, #-4
     // dispatch
+    tbz     x23, #2, .Lw_not_cpu
+    // in a cpu@N node (N>0): neutralize enable-method so the guest never
+    // onlines it (the surgeon keeps it as an EL2 worker)
+    cbnz    x27, .Lw_loop               // patch only in pass 2
+    mov     x0, x21
+    adr     x1, s_enameth
+    bl      streq
+    cbz     w0, .Lw_loop
+    movz    w9, #0x6F6E
+    movk    w9, #0x656E, lsl #16        // "none" (LE)
+    str     w9, [x25]
+    movz    w9, #0
+    strb    w9, [x25, #4]               // "none\0" over "psci\0"
+    b       .Lw_loop
+.Lw_not_cpu:
     tbz     x23, #0, .Lw_chk_memreg
     // in /chosen
     mov     x0, x21
@@ -534,18 +652,21 @@ fdt_walk:
     bl      streq
     cbz     w0, .Lw_loop
     // reg = <addr_hi addr_lo size_hi size_lo> (BE32 x4); shrink to guest window
+    // [SURG_REGION_END, RAM top): addr = SURG_REGION_END,
+    // size = orig_size - (SURG_REGION_END - RAM base 0x40000000)
     movz    w10, #0
     str     w10, [x25]                  // addr_hi = 0
     movz    w10, #(SURG_REGION_END & 0xFFFF)
     movk    w10, #(SURG_REGION_END >> 16), lsl #16
     rev     w10, w10
-    str     w10, [x25, #4]              // addr_lo = 0x42000000
+    str     w10, [x25, #4]              // addr_lo = SURG_REGION_END
     ldr     w10, [x25, #12]             // size_lo (BE)
     rev     w10, w10
-    mov     w11, #0x2000000             // 32 MiB
+    movz    w11, #((SURG_REGION_END - 0x40000000) & 0xFFFF)
+    movk    w11, #((SURG_REGION_END - 0x40000000) >> 16), lsl #16
     sub     w10, w10, w11
     rev     w10, w10
-    str     w10, [x25, #12]             // size_lo -= 32 MiB
+    str     w10, [x25, #12]             // size_lo -= surgeon region
     b       .Lw_loop
 .Lw_done:
     ldp     x27, x30, [sp, #64]
@@ -1281,6 +1402,20 @@ guest_sync:
     bl      puthex
     bl      newline
 
+    // ---- M3: hand the captured fault to the engine on the worker CPU ----
+    bl      prompt_build                // format mbox_prompt from the state
+    adr     x9, mbox_done
+    str     xzr, [x9]
+    adr     x9, mbox_cmd
+    movz    x10, #1
+    str     x10, [x9]                   // signal the worker
+    dsb     sy
+.Lengine_wait:
+    adr     x9, mbox_done
+    ldr     x10, [x9]
+    cbz     x10, .Lengine_wait          // guest frozen while the engine thinks
+    dsb     sy
+
     ldr     x9, =watch_policy
     ldr     x9, [x9]
     cbz     x9, .Lwatch_pass
@@ -1521,6 +1656,67 @@ print_stats:
     ldp     x30, xzr, [sp], #16
     ret
 
+// ----------------------------------------------------------------------------
+// prompt_build: format the engine prompt into mbox_prompt from the trapped
+// guest state (elr/esr + regdump). Uses x19 as the write cursor.
+// ----------------------------------------------------------------------------
+prompt_build:
+    stp     x19, x30, [sp, #-16]!
+    adr     x19, mbox_prompt
+    adr     x1, p_intro
+    bl      strcat_to
+    adr     x1, p_elr
+    bl      strcat_to
+    mrs     x0, elr_el2
+    bl      hex_to
+    adr     x1, p_esr
+    bl      strcat_to
+    mrs     x0, esr_el2
+    bl      hex_to
+    adr     x1, p_x0
+    bl      strcat_to
+    adr     x9, regdump
+    ldr     x0, [x9]
+    bl      hex_to
+    adr     x1, p_x30
+    bl      strcat_to
+    adr     x9, regdump
+    ldr     x0, [x9, #240]
+    bl      hex_to
+    adr     x1, p_ask
+    bl      strcat_to
+    movz    w9, #0
+    strb    w9, [x19]
+    ldp     x19, x30, [sp], #16
+    ret
+
+strcat_to:                              // x1 = cstr -> append at cursor x19
+.Lst:
+    ldrb    w9, [x1], #1
+    cbz     w9, .Lstd
+    strb    w9, [x19], #1
+    b       .Lst
+.Lstd:
+    ret
+
+hex_to:                                 // x0 = value -> 16 hex digits at x19
+    stp     x21, x22, [sp, #-16]!
+    mov     x21, x0
+    movz    x22, #16
+.Lht:
+    lsr     x9, x21, #60
+    cmp     x9, #10
+    add     x9, x9, #'0'
+    b.lo    .Lhtd
+    add     x9, x9, #('a' - '0' - 10)
+.Lhtd:
+    strb    w9, [x19], #1
+    lsl     x21, x21, #4
+    subs    x22, x22, #1
+    b.ne    .Lht
+    ldp     x21, x22, [sp], #16
+    ret
+
 // putc(w0)
 putc:
     ldr     x9, =PL011_BASE
@@ -1583,6 +1779,16 @@ msg_eq:          .asciz "="
 msg_spel1:       .asciz " sp_el1="
 msg_halt:        .asciz "ARM-SURGEON M2: POLICY=HALT - guest frozen; press any key to PASS\n"
 msg_pass:        .asciz "ARM-SURGEON M2: POLICY=PASS - restored insn, resuming\n"
+msg_engine:      .asciz "ARM-SURGEON M3: engine ready on worker CPU1 (Qwen3-0.6B Q8)\n"
+msg_engine_fail: .asciz "ARM-SURGEON M3: FATAL engine model_init failed\n"
+msg_decision:    .asciz "ARM-SURGEON M3: engine decision:\n"
+msg_decision_end: .asciz "\nARM-SURGEON M3: decision complete\n"
+p_intro: .asciz "A Linux kernel fault was intercepted by the hypervisor at a watched symbol.\n"
+p_elr:   .asciz "elr=0x"
+p_esr:   .asciz " esr=0x"
+p_x0:    .asciz "\nx0=0x"
+p_x30:   .asciz " x30=0x"
+p_ask:   .asciz "\nYou are a kernel surgeon. Choose ONE action: PATCH_WORD, PASS_TO_LINUX, or HALT_FOR_DUMP. Reply in exactly 3 lines: ACTION, REASON, CONFIDENCE.\n"
 s_powerdown:     .asciz "Power down"
 msg_tcr:         .asciz " tcr1="
 msg_ttbr1:       .asciz " ttbr1="
@@ -1596,6 +1802,8 @@ msg_spsr:        .asciz " spsr="
 msg_insn:        .asciz " insn@"
 s_chosen:        .asciz "chosen"
 s_memory:        .asciz "memory@"
+s_cpu:           .asciz "cpu@"
+s_enameth:       .asciz "enable-method"
 s_initrd_start:  .asciz "linux,initrd-start"
 s_initrd_end:    .asciz "linux,initrd-end"
 s_reg:           .asciz "reg"
@@ -1612,11 +1820,13 @@ stats_printed:   .skip 8
 watch_va:        .skip 8
 watch_policy:    .skip 8
 regdump:         .skip 256
+mbox_cmd:        .skip 8
+mbox_done:       .skip 8
+mbox_prompt:     .skip 4096
 .balign 4096
 s2_l0:           .skip 4096
 s2_l1:           .skip 4096
 s2_l2_low:       .skip 4096
-s2_l2_mid:       .skip 4096
 s2_l2_ecam:      .skip 4096
 s2_l3_uart:      .skip 4096
 s2_l1_high:      .skip 4096
@@ -1625,6 +1835,10 @@ l1_table:        .skip 4096
 .balign 16
 _stack_bottom:   .skip 65536
 _stack_top:
+.balign 16
+_worker_stack_bottom: .skip 65536
+_worker_stack_top:
+worker_ready:    .skip 8
 
 .section .text
 // walk_debug: print LPA2 level -1 and L0 descriptors for VA in x14

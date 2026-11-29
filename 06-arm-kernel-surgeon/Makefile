@@ -18,17 +18,38 @@ GUEST_APPEND ?= console=ttyAMA0 nokaslr panic=1 root=/dev/vda rw init=/jev-init 
 # pauth=off: QEMU TCG traps PAC ops to EL2 even with HCR_EL2.API=1, and its
 # BTI tracking conflicts with trap-and-skip emulation. With pauth=off the
 # guest sees a non-PAC CPU (paciasp = NOP) and everything runs at full speed.
+# -smp 2: CPU0 runs the guest, CPU1 is the surgeon's EL2 engine worker
+# (onlined via PSCI CPU_ON; the guest is kept from onlining it by the DTB
+# enable-method patch). The Q8 model is loaded at MODEL_PA by the loader.
+MODEL ?= ../models/qwen3-0.6b-q8_0.asmbin
 QEMU ?= qemu-system-aarch64 -M virt,virtualization=on -cpu max,pauth=off \
-  -m 3072 -smp 1 -nographic -no-reboot -monitor none -nic none
+  -m 3072 -smp 2 -nographic -no-reboot -monitor none -nic none \
+  -device loader,file=$(MODEL),addr=0x50000000
 
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/boot.o: hv/boot.S | $(BUILD)
-	$(AS) $< -o $@
+# Zero-libc Qwen3 engine (shared aarch64 port) built bare-metal into the
+# surgeon; the worker CPU runs it while the guest is frozen.
+ENG_DIR    := ../aarch64
+ENG_AFLAGS := -I $(ENG_DIR) --defsym BARE_METAL=1
+MODEL_SIZE := $(shell stat -c%s $(MODEL) 2>/dev/null || echo 0)
 
-$(BUILD)/surgeon.elf: $(BUILD)/boot.o hv/linker.ld
-	$(LD) -T hv/linker.ld $(BUILD)/boot.o -o $@
+$(BUILD)/engine_%.o: $(ENG_DIR)/%.S $(ENG_DIR)/constants.inc | $(BUILD)
+	$(AS) $(ENG_AFLAGS) $< -o $@
+
+$(BUILD)/engine_shim.o: hv/engine_shim.S $(ENG_DIR)/constants.inc | $(BUILD)
+	$(AS) $(ENG_AFLAGS) $< -o $@
+
+ENG_OBJS := $(BUILD)/engine_math.o $(BUILD)/engine_matmul.o \
+	$(BUILD)/engine_threads.o $(BUILD)/engine_tokenizer.o \
+	$(BUILD)/engine_transformer.o $(BUILD)/engine_shim.o
+
+$(BUILD)/boot.o: hv/boot.S $(ENG_DIR)/constants.inc | $(BUILD)
+	$(AS) -I $(ENG_DIR) --defsym MODEL_SIZE=$(MODEL_SIZE) $< -o $@
+
+$(BUILD)/surgeon.elf: $(BUILD)/boot.o $(ENG_OBJS) hv/linker.ld
+	$(LD) -T hv/linker.ld $(BUILD)/boot.o $(ENG_OBJS) -o $@
 
 $(BUILD)/surgeon.img: $(BUILD)/surgeon.elf
 	$(OBJCOPY) -O binary $< $@
