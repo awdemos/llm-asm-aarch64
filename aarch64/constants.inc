@@ -13,7 +13,7 @@
 .equ SYS_clone,           220
 .equ SYS_exit,            93
 .equ SYS_futex,           98
-.equ SYS_clock_gettime,   228
+.equ SYS_clock_gettime,   113
 .equ SYS_exit_group,      94
 .equ SYS_openat,          56
 
@@ -155,3 +155,11 @@
 .equ CTX_FP16_SCALES,     368          // uint32: 0 = v1 fp32 scales, 1 = v2 fp16 scales
 .equ CTX_SCALE_SHIFT,     372          // uint32: 3 = fp32 (K>>3), 4 = fp16 (K>>4)
 .equ CTX_SIZE,            384
+
+// Load a 32-bit immediate that may need movz+movk
+.macro LDIMM32 reg, val
+    movz    \reg, #((\val) & 0xFFFF)
+    .if ((\val) >> 16) != 0
+    movk    \reg, #(((\val) >> 16) & 0xFFFF), lsl #16
+    .endif
+.endm
