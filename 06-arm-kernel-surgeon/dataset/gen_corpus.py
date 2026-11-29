@@ -31,11 +31,17 @@ def brk(imm): return 0xD4200000 | (imm << 5)
 def udf(imm): return 0x00000000 | (imm & 0xFFFF)
 def movz(rd, imm): return 0xD2800000 | ((imm & 0xFFFF) << 5) | rd
 def movn(rd, imm): return 0x92800000 | ((imm & 0xFFFF) << 5) | rd
+def mov_reg(rd, rn): return 0xAA0003E0 | (rn << 16) | rd   # orr rd, xzr, rn
 NOP = 0xD503201F
 RET = 0xD65F03C0
 
 def le(w: int) -> str:
     return fmt_word(w.to_bytes(4, "little").hex())
+
+
+def _stub_hex(words) -> str:
+    """Concatenated little-endian bytes of a list of A64 words (for the blob)."""
+    return b"".join(w.to_bytes(4, "little") for w in words).hex()
 
 
 def _regs(d: dict) -> str:
@@ -76,10 +82,11 @@ def build_corpus(seed: int = 0xA64) -> list[Scenario]:
             esr = 0x90000004 if null else 0x90000005   # data abort, translation fault L1 / L0
             contract = ("Optional telemetry read from a not-yet-mapped pointer; substituting 0 for the "
                         "loaded value preserves the caller's contract (result register consumed as a hint only).")
+            stub = _stub_hex([movz(rn, 0), ldr_imm(rt, rn), mov_reg(0, rt), RET])
             add(f"{fam}_{i:03d}", fam, "da_patchable", split, "data abort", esr, far,
                 f"kdrv_probe+0x{rng.randrange(0x10, 0x400):04x}", ldr_imm(rt, rn), regs, contract,
                 "PATCH_WORD", movz(rt, 0), log_tail="probe: reading optional field",
-                kvm_mode="policy_only")
+                kvm_mode="exec", stub_hex=stub, expect_out="0x0")
 
     def gen_da_store(fam, split, n, ro: bool):
         # str xt, [xn]  store to NULL/wild (translation) or to read-only text (permission)
@@ -99,10 +106,11 @@ def build_corpus(seed: int = 0xA64) -> list[Scenario]:
                 contract = ("Optional scratch spill to a not-yet-mapped slot; the value is recomputed on the "
                             "slow path, so dropping the store preserves the caller's contract.")
             regs = {f"x{rt}": rng.getrandbits(20), f"x{rn}": bad, "sp": 0xffff800082001000 + rng.getrandbits(12)}
+            stub = _stub_hex([movz(rn, 0), str_imm(rt, rn), movz(0, 0x600d), RET])
             add(f"{fam}_{i:03d}", fam, "da_patchable", split, "data abort", esr, bad,
                 f"kdrv_cache+0x{rng.randrange(0x10, 0x400):04x}", str_imm(rt, rn), regs, contract,
                 "PATCH_WORD", NOP, log_tail="cache: advisory writeback",
-                side_effect=0)
+                side_effect=0, kvm_mode="exec", stub_hex=stub, expect_out="0x600d")
 
     def gen_brk(fam, split, n, bug: bool):
         for i in range(n):
