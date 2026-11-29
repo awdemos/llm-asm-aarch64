@@ -324,11 +324,14 @@ _start:
     // all SMC as PSCI internally — so debug registers are the trap.)
     ldr     x9, [x22, #40]              // watch_va
     cbz     x9, .Lno_watch
-    ldr     x11, [x22, #56]             // policy (0=PASS, 1=HALT)
+    ldr     x11, [x22, #56]             // policy (0=PASS, 1=HALT, 2=PATCH)
     ldr     x12, =watch_policy
     str     x11, [x12]
     ldr     x11, =watch_va
     str     x9, [x11]
+    ldr     x11, [x22, #48]             // text_va (for watch PA computation)
+    ldr     x12, =watch_text_va
+    str     x11, [x12]
     msr     dbgbvr0_el1, x9             // break on execute at watch_va
     movz    x10, #0x1E3                 // E | PMC=EL1 (0b01) | BAS=0b1111
     msr     dbgbcr0_el1, x10
@@ -1419,6 +1422,8 @@ guest_sync:
     ldr     x9, =watch_policy
     ldr     x9, [x9]
     cbz     x9, .Lwatch_pass
+    cmp     x9, #2
+    b.eq    .Lwatch_patch
     adr     x0, msg_halt
     bl      puts
     // drain any stale RX bytes (chardev connect events etc.) before waiting
@@ -1439,6 +1444,74 @@ guest_sync:
     msr     dbgbcr0_el1, xzr            // disarm the watch breakpoint
     isb
     b       .Ldone                      // ELR = watch VA: execute it for real
+
+// M4 PATCH: validate the patch words, write them over the faulting
+// instruction(s) in guest text, and resume so the guest executes the patch.
+.Lwatch_patch:
+    ldr     w0, =PATCH0
+    bl      a64_validate_patch
+    cbz     w0, .Lwatch_reject
+    ldr     w0, =PATCH1
+    bl      a64_validate_patch
+    cbz     w0, .Lwatch_reject
+    // watch PA = watch_va - text_va + GUEST_KERNEL_PA
+    ldr     x9, =watch_va
+    ldr     x9, [x9]
+    ldr     x10, =watch_text_va
+    ldr     x10, [x10]
+    sub     x9, x9, x10
+    mov     x11, #GUEST_KERNEL_PA
+    add     x9, x9, x11
+    ldr     w10, =PATCH0
+    str     w10, [x9]
+    ldr     w10, =PATCH1
+    str     w10, [x9, #4]
+    dc      cvau, x9                    // clean D-cache to PoU
+    dsb     ish
+    ic      ivau, x9                    // invalidate I-cache to PoU
+    dsb     ish
+    isb
+    msr     dbgbcr0_el1, xzr            // disarm the watch breakpoint
+    isb
+    adr     x0, msg_patched
+    bl      puts
+    b       .Ldone                      // ELR = watch VA: execute the patch
+.Lwatch_reject:
+    adr     x0, msg_reject
+    bl      puts
+    b       halt                        // hostile patch: freeze, keep surgeon
+
+// ----------------------------------------------------------------------------
+// a64_validate_patch(w0 = instruction word) -> w0 = 1 safe / 0 hostile.
+// Whitelist of patches that cannot affect memory or control flow: NOP, RET,
+// the LDP epilogue, and MOVZ/MOVN/MOVK wide-immediate (any register). Anything
+// else (branches, loads/stores, system ops, ...) is rejected.
+// ----------------------------------------------------------------------------
+a64_validate_patch:
+    ldr     w9, =0xD503201F             // NOP
+    cmp     w0, w9
+    b.eq    .Lvp_ok
+    ldr     w9, =0xD65F03C0             // RET
+    cmp     w0, w9
+    b.eq    .Lvp_ok
+    ldr     w9, =0xA8C17BFD             // LDP x29, x30, [sp], #16
+    cmp     w0, w9
+    b.eq    .Lvp_ok
+    and     w9, w0, #0x7F800000         // MOVZ/MOVN/MOVK (sf stripped)
+    ldr     w10, =0x52800000
+    cmp     w9, w10
+    b.eq    .Lvp_ok
+    ldr     w10, =0x12800000
+    cmp     w9, w10
+    b.eq    .Lvp_ok
+    ldr     w10, =0x72800000
+    cmp     w9, w10
+    b.eq    .Lvp_ok
+    mov     w0, #0
+    ret
+.Lvp_ok:
+    mov     w0, #1
+    ret
 
 trap_dump:
     stp     x0, x1, [sp, #-32]!
@@ -1783,6 +1856,8 @@ msg_engine:      .asciz "ARM-SURGEON M3: engine ready on worker CPU1 (Qwen3-0.6B
 msg_engine_fail: .asciz "ARM-SURGEON M3: FATAL engine model_init failed\n"
 msg_decision:    .asciz "ARM-SURGEON M3: engine decision:\n"
 msg_decision_end: .asciz "\nARM-SURGEON M3: decision complete\n"
+msg_patched:     .asciz "ARM-SURGEON M4: PATCH applied - resuming patched guest\n"
+msg_reject:      .asciz "ARM-SURGEON M4: PATCH REJECTED by validator - guest frozen\n"
 p_intro: .asciz "A Linux kernel fault was intercepted by the hypervisor at a watched symbol.\n"
 p_elr:   .asciz "elr=0x"
 p_esr:   .asciz " esr=0x"
@@ -1819,6 +1894,7 @@ pdn_idx:         .skip 8
 stats_printed:   .skip 8
 watch_va:        .skip 8
 watch_policy:    .skip 8
+watch_text_va:   .skip 8
 regdump:         .skip 256
 mbox_cmd:        .skip 8
 mbox_done:       .skip 8

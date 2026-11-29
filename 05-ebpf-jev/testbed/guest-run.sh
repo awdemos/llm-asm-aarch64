@@ -26,6 +26,13 @@ if grep -qw jev_job=panic /proc/cmdline; then
     echo c > /proc/sysrq-trigger
     exit 1
 fi
+# 06 M4: trigger the crash; only reached if the surgeon patched it away
+if grep -qw jev_job=survive /proc/cmdline; then
+    echo 1 > /proc/sys/kernel/sysrq
+    echo c > /proc/sysrq-trigger
+    echo "SURVIVED_CRASH"
+    exit 0
+fi
 make
 if grep -qw jev_job=demo /proc/cmdline; then exec bash testbed/demo-guest.sh; fi
 if grep -qw jev_job=shell /proc/cmdline; then exec bash -i </dev/console >/dev/console 2>&1; fi
