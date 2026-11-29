@@ -221,7 +221,7 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
 |---|---|---|---|
 | M0 | EL2 hello + guest boot | unmodified Linux boots to shell under surgeon on qemu `-M virt,virtualization=on` (TCG) | low — Phase 2 `boot.S` is 80% of this |
 | M1 | Stage-2 isolation + serial HUD | guest runs with surgeon/model/arena unmapped; HUD interleaves with guest console | low — **DONE 2026-11-29** |
-| M2 | Mode-B interception | synthetic guest `panic()` trapped at watched symbol; state dump on serial; PASS/HALT paths work | medium (step-over dance) |
+| M2 | Mode-B interception | synthetic guest `panic()` trapped at watched symbol; state dump on serial; PASS/HALT paths work | medium (step-over dance) — **DONE 2026-11-29** |
 | M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven |
 | M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) |
 | M5 | Corpus + SFT + GRPO | ≥600 arm64 scenarios; SFT model ≥90% L1/L2; GRPO with L3 reward | medium (compute: CPU-only GRPO is slow; fine at 0.6B with LoRA) |
@@ -376,3 +376,57 @@ Hard-won facts (each cost real debugging time):
 
 Next: M2 (Mode-B interception — synthetic guest `panic()` trapped at a
 watched symbol, state dump, PASS/HALT paths).
+
+---
+
+## 13. M2 bring-up log (2026-11-29) — DONE
+
+Mode-B interception, all in `hv/boot.S` (~1,600 lines). `make run-watch`
+boots the guest with a hardware execute breakpoint armed on `panic()`
+(resolved from the guest's own `/proc/kallsyms` via `make harvest` + the
+second 9p share, passed in the bundle header), triggers a synthetic crash
+(`jev_job=panic` → sysrq), traps it at EL2, dumps the full guest state, and
+applies the policy. Both paths verified:
+
+- **PASS** (`POLICY=pass`, default): disarm breakpoint, resume — the guest
+  runs into `Kernel panic - not syncing: sysrq triggered crash`.
+- **HALT** (`POLICY=halt`): guest frozen at `panic+0` (verified 25 s with
+  no input); a console key resumes into the panic.
+
+The state dump captures x0–x30, sp_el1, elr, spsr, far — at the panic hit
+`x0` was the fmt string, `x30` the caller (`sysrq_handle_crash`), all sane.
+
+Mechanism: `DBGBVR0_EL1` = watch VA, `DBGBCR0_EL1` = `E|PMC=EL1|BAS=0b1111`
+(0x1E3), `MDSCR_EL1.MDE` (bit 15), OS lock cleared, `MDCR_EL2.TDE` routes
+the breakpoint exception (EC 0x30) to EL2.
+
+Hard-won facts (each cost real debugging time):
+
+1. **HVC/SMC patching is dead under QEMU TCG.** The guest's PSCI conduit is
+   SMC ("handled as PSCI call" to EL3, internally); a non-PSCI `hvc #imm`
+   from EL1 is raised as **Undefined Instruction to EL1** (the guest's own
+   die() catches it), never to EL2. Hardware debug registers are the only
+   precise guest-execution trap that reaches EL2 under TCG.
+2. **`MDSCR_EL1.MDE` is bit 15, not bit 0** (bit 0 is SS). QEMU's
+   `arm_debug_check_breakpoint` ignores all breakpoints while MDE=0.
+3. **`DBGBCR.PMC` for EL1 is `0b01`, not `0b10`** (QEMU `bp_wp_matches`:
+   EL1 match requires PMC bit 0 set). 0x1E5 never matches; 0x1E3 does.
+4. **Breakpoint from a lower EL is EC 0x30**, not 0x31 (0x31 = current EL).
+5. **Watch the ordering of control-register writes**: the M2 arming code set
+   `MDCR_EL2.TDE`, then the later "EL2 control state" block zeroed
+   `mdcr_el2` — with TDE=0 and KDE=0 the breakpoint is silently masked
+   (same-EL debug needs KDE; higher-EL routing needs TDE). The final write
+   now selects TDE conditionally on an armed watch.
+6. **PSTATE.D does not mask debug exceptions routed to a higher EL** (QEMU
+   `aa64_generate_debug_exceptions`: `debug_el > cur_el` ⇒ enabled), so the
+   guest entry SPSR stays the boot-protocol 0x3C5.
+7. **Drain the PL011 RX FIFO before a blocking wait**: chardev connect/EOF
+   events leave phantom bytes that otherwise release the wait instantly.
+8. **Don't pick `_stext` as a smoke-test watch** — it's a symbol boundary;
+   nothing may execute there. `start_kernel` is a reliable early target.
+9. QEMU TCG **does** implement self-hosted debug: `dbgbvr/dbgbcr` writes
+   sync into `cpu_breakpoint` via `hw_breakpoint_update`, checked per TB
+   (`target/arm/tcg/debug.c`, `target/arm/debug_helper.c`).
+
+Next: M3 (engine in the loop — Qwen3-0.6B generates a 3-line decision for a
+captured fault, on worker cores, guest frozen).
