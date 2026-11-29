@@ -45,8 +45,15 @@ ENG_OBJS := $(BUILD)/engine_math.o $(BUILD)/engine_matmul.o \
 	$(BUILD)/engine_threads.o $(BUILD)/engine_tokenizer.o \
 	$(BUILD)/engine_transformer.o $(BUILD)/engine_shim.o
 
-$(BUILD)/boot.o: hv/boot.S $(ENG_DIR)/constants.inc | $(BUILD)
-	$(AS) -I $(ENG_DIR) --defsym MODEL_SIZE=$(MODEL_SIZE) $< -o $@
+# Track patch-word changes so boot.o rebuilds when PATCH0/PATCH1 change.
+$(BUILD)/patch_defs.inc: | $(BUILD)
+	@echo "PATCH0=$(PATCH0) PATCH1=$(PATCH1)" > $@.tmp
+	@cmp -s $@.tmp $@ 2>/dev/null || mv $@.tmp $@
+	@rm -f $@.tmp
+
+$(BUILD)/boot.o: hv/boot.S $(ENG_DIR)/constants.inc $(BUILD)/patch_defs.inc | $(BUILD)
+	$(AS) -I $(ENG_DIR) --defsym MODEL_SIZE=$(MODEL_SIZE) \
+	  --defsym PATCH0=$(PATCH0) --defsym PATCH1=$(PATCH1) $< -o $@
 
 $(BUILD)/surgeon.elf: $(BUILD)/boot.o $(ENG_OBJS) hv/linker.ld
 	$(LD) -T hv/linker.ld $(BUILD)/boot.o $(ENG_OBJS) -o $@
@@ -54,18 +61,24 @@ $(BUILD)/surgeon.elf: $(BUILD)/boot.o $(ENG_OBJS) hv/linker.ld
 $(BUILD)/surgeon.img: $(BUILD)/surgeon.elf
 	$(OBJCOPY) -O binary $< $@
 
-# M2 watch point: resolved from runs/kallsyms.txt (make harvest) unless
-# overridden. POLICY: pass = restore+resume into the trapped path,
-# halt = freeze the guest and wait for a UART key before PASS.
+# M2/M4 watch point: resolved from runs/kallsyms.txt (make harvest) unless
+# overridden. WATCH_OFF adds a byte offset to the symbol (e.g. to watch a
+# specific instruction inside a function). POLICY: pass = resume into the
+# trapped path, halt = freeze + wait for a UART key, patch = validate and
+# apply PATCH0/PATCH1 to the watch point then resume (M4).
 WATCH_SYM ?= panic
-WATCH_VA  := $(shell grep -w $(WATCH_SYM) runs/kallsyms.txt 2>/dev/null | head -1 | cut -d' ' -f1)
+WATCH_OFF ?= 0
+WATCH_VA  := $(shell v=$$(grep -w $(WATCH_SYM) runs/kallsyms.txt 2>/dev/null | head -1 | cut -d' ' -f1); [ -n "$$v" ] && python3 -c "print(hex(int('$$v',16)+$(WATCH_OFF)))")
 TEXT_VA   := $(shell grep -w _text runs/kallsyms.txt 2>/dev/null | head -1 | cut -d' ' -f1)
 POLICY    ?= pass
-POLICY_N  := $(if $(filter halt,$(POLICY)),1,0)
+POLICY_N  := $(if $(filter halt,$(POLICY)),1,$(if $(filter patch,$(POLICY)),2,0))
+# M4 patch words (default: synthesized epilogue ldp x29,x30,[sp],#16 ; ret)
+PATCH0    ?= 0xA8C17BFD
+PATCH1    ?= 0xD65F03C0
 
 $(BUILD)/guest.bundle: scripts/mkbundle.py $(GUEST_KERNEL) $(GUEST_INITRD) | $(BUILD)
 	python3 scripts/mkbundle.py $(GUEST_KERNEL) $(GUEST_INITRD) $@ \
-	  $(if $(WATCH_VA),0x$(WATCH_VA) 0x$(TEXT_VA) $(POLICY_N))
+	  $(if $(WATCH_VA),$(WATCH_VA) 0x$(TEXT_VA) $(POLICY_N))
 
 surgeon: $(BUILD)/surgeon.img
 
@@ -91,16 +104,17 @@ harvest: $(BUILD)/surgeon.img $(BUILD)/guest.bundle
 	  2>&1 | tee runs/harvest-serial.log
 	@grep -E " (panic|__die|oops_enter|die)$$" runs/kallsyms.txt | head
 
-# M2: boot with the watch armed and a synthetic panic() triggered by
-# jev-init (sysrq crash). POLICY=pass (default) resumes into the panic;
-# POLICY=halt freezes the guest until a key is pressed on the console.
+# M2/M4: boot with the watch armed and a synthetic crash triggered by
+# jev-init. WATCH_JOB=panic (default) for PASS/HALT; WATCH_JOB=survive for
+# M4 PATCH (the guest reports SURVIVED_CRASH if the patch heals it).
+WATCH_JOB ?= panic
 run-watch: $(BUILD)/surgeon.img $(BUILD)/guest.bundle
 	@mkdir -p runs
 	$(QEMU) -kernel $(BUILD)/surgeon.img -initrd $(BUILD)/guest.bundle \
 	  -virtfs local,path=$(WORKSPACE),mount_tag=workspace,security_model=none,id=jev \
 	  -virtfs local,path=$(CURDIR)/runs,mount_tag=surgeon,security_model=none,id=surgeon \
 	  -drive file=$(GUEST_ROOTFS),format=raw,if=virtio,snapshot=on \
-	  -append "$(subst jev_job=boot,jev_job=panic,$(GUEST_APPEND))" \
+	  -append "$(subst jev_job=boot,jev_job=$(WATCH_JOB),$(GUEST_APPEND))" \
 	  2>&1 | tee runs/m2-serial.log
 
 .PHONY: surgeon bundle run harvest run-watch
