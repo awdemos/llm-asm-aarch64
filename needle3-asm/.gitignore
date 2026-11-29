@@ -1,6 +1,0 @@
-runs/
-*.asmbin
-__pycache__/
-data/
-build/
-*.f32
