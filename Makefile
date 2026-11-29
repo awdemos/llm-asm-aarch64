@@ -92,7 +92,15 @@ arm64-smoke: $(ARM64_BUILD)/smoke.o
 	$(AARCH64_LD) $< -o $(ARM64_BUILD)/smoke
 	./$(ARM64_BUILD)/smoke
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64-smoke
+arm64-test-math-scalar: $(ARM64_BUILD)/test_math_scalar.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o
+	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_math_scalar
+	python3 -c 'import struct,subprocess; v=struct.unpack("<3f",subprocess.check_output(["build/arm64/test_math_scalar"])); assert v==(0.0,1.0,2.7182817459106445),v; print("scalar math ok:",v)'
+
+arm64-test-math: $(ARM64_BUILD)/test_math.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o
+	$(AARCH64_LD) $^ -o $(BUILD)/test_math_aarch64
+	python3 scripts/test_math.py $(BUILD)/test_math_aarch64
+
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64-smoke arm64-test-math-scalar arm64-test-math
 
 all: inference $(TEST) os train
 
