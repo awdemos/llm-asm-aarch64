@@ -9,7 +9,7 @@ A complete Transformer training and autoregressive inference engine written in *
 - **Flicker-free 80x24 pure-assembly live Braille TUI:** auto-detects interactive TTY via raw `ioctl(1, TCGETS, &termios)` and renders a `140x36` sub-pixel UTF-8 Braille loss curve, progress bar, live metrics, and Shakespeare sample box in a single buffered `write()` syscall.
 - **27,662 train tok/s** peak on 24 AMD EPYC 7642 threads: `val_loss` drops from **`4.1906 -> 1.5123`** on TinyShakespeare in **4 minutes** (`245.7 s`).
 
-> **AArch64 port (DONE):** `aarch64/` is a native GNU-as NEON port of this trainer (generic thread pool, `4x16` NEON SGEMM NN/TN/NT, all forward/backward kernels, AdamW, `.gptckpt` I/O; headless CLI, no TUI). Build with `make train-arm64`, verify with `make train-arm64-check` — it passes the same `scripts/verify_train_ref.py` PyTorch CPU suite: all 21 gradient tensors at `cosine_sim = 1.0000000000`, 10-step AdamW trajectory `max_loss_diff = 4.77e-7`, and bit-exact determinism across `-t 1/8/16`. Verified on NVIDIA DGX Spark (Cortex-X925/A725).
+> **AArch64 port (DONE):** `aarch64/` is a native GNU-as NEON port of this trainer (generic thread pool, `4x16` NEON SGEMM NN/TN/NT, all forward/backward kernels, AdamW, `.gptckpt` I/O; headless CLI, no TUI). Build with `make train-arm64`, verify with `make train-arm64-check` — it passes the same `scripts/verify_train_ref.py` PyTorch CPU suite: all 21 gradient tensors at `cosine_sim = 1.0000000000`, 10-step AdamW trajectory `max_loss_diff = 4.77e-7`, and bit-exact determinism across `-t 1/8/16`. Verified on NVIDIA DGX Spark (Cortex-X925/A725). See [docs/AARCH64.md](../docs/AARCH64.md).
 
 ---
 

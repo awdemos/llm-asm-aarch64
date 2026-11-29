@@ -21,9 +21,9 @@ The x86-64 baseline is hand-written `nasm` assembly (`17,252` lines: math kernel
 
 ## Live Output & Visual Proof
 
-### Phase 2: Booting Qwen3-0.6B Directly on Bare Metal (QEMU TCG, 4 vCPUs) — x86-64 baseline
+### Phase 2: Booting Qwen3-0.6B Directly on Bare Metal (QEMU TCG, 4 vCPUs) — x86-64 baseline capture
 
-*Note: the banner on this screen reads `asm-llm-aarch64` / `AArch64 NEON`, but the binary running here is still the x86-64 build — that label marks the AArch64 ship target. The Phase 2 AArch64 port is in progress; this is the last x86-64 baseline capture, not an AArch64 boot.*
+*Note: this VGA capture is the x86-64 baseline build (hence the AVX2/APIC CPU lines) with the rebranded banner. The completed AArch64 port boots headless over PL011 serial in `qemu-system-aarch64` — see [docs/AARCH64.md](docs/AARCH64.md) and [02-baremetal-os/aarch64/](02-baremetal-os/aarch64/).*
 
 
 ![Bare-Metal Qwen3-0.6B OS VGA Console](assets/baremetal-vga.png)
@@ -68,10 +68,21 @@ The x86-64 baseline is hand-written `nasm` assembly (`17,252` lines: math kernel
 Clone the repo and build everything with `make all`:
 
 ```bash
-git clone https://github.com/alesha-pro/llm.asm.git
-cd llm.asm
-make all
+git clone https://github.com/awdemos/llm-asm-aarch64.git
+cd llm-asm-aarch64
+make all          # x86-64 baseline (also builds on AArch64 hosts)
 ```
+
+**On an AArch64 machine (the ship target)** — build and verify all three ported phases:
+
+```bash
+make arm64-check        # Phase 1 engine + unit tests
+make os-arm64-img       # Phase 2 bootable ARM64 Image (make os-arm64-run to boot it)
+make train-arm64-check  # Phase 3 trainer + full PyTorch verification suite
+python3 scripts/web_chat.py --port 8000   # web chat UI on 0.0.0.0:8000
+```
+
+Full port documentation: **[docs/AARCH64.md](docs/AARCH64.md)**.
 
 ### 1. Run Qwen3-0.6B Inference in 14 KB (`01-qwen3-inference/`)
 
@@ -114,7 +125,7 @@ Full training, live Braille TUI, checkpoint chat loop, and PyTorch gradient chec
 
 ## AArch64 NEON Port
 
-`aarch64/` is a parallel native AArch64 GNU-as port of the Phase 1 inference engine, keeping the `.asmbin` format, CLI, and tests unchanged. The existing x86-64 sources and targets are separate and unmodified.
+`aarch64/` is a parallel native AArch64 GNU-as port of the Phase 1 inference engine, keeping the `.asmbin` format, CLI, and tests unchanged. The existing x86-64 sources and targets are separate and unmodified. **Full port documentation — build/test/run for all three phases, verification numbers, source map, and porting notes — lives in [docs/AARCH64.md](docs/AARCH64.md).**
 
 **Phase 1 — DONE, verified on NVIDIA DGX Spark** (`aarch64`, Cortex-X925/A725, Linux 7.0.0-1025-nvidia).
 **Phase 2 — DONE:** `02-baremetal-os/aarch64/` boots as a raw ARM64 Image (`-kernel` + `-initrd` model) under `qemu-system-aarch64` (KVM), with DTB parsing, PL011 serial REPL (`/clear`, `/think`, `/bench`, `/quit`), and 64-token bench generation. See `02-baremetal-os/aarch64/README.md`.
@@ -145,12 +156,17 @@ Each browser session gets its own persistent `--chat` process, so multi-turn con
 ## Repository Layout
 
 ```text
-llm.asm/
+llm-asm-aarch64/
 ├── LICENSE                        # MIT License
-├── Makefile                       # Single build file: inference, os, os-iso, train, all, check
+├── Makefile                       # Single build file: inference, os, train + arm64/os-arm64/train-arm64
 ├── README.md                      # You are here
+├── CHANGELOG.md                   # Release notes (v1.0.0)
+├── ADVERSARIAL_REVIEW.md          # Phase 1 port hardening review (all findings fixed)
+├── docs/
+│   ├── AARCH64.md                 # AArch64 port: build/test/run, verification, porting notes
+│   └── superpowers/               # Original port plan + specs (historical)
 ├── assets/
-│   ├── baremetal-vga.png          # VGA text-mode capture (QEMU)
+│   ├── baremetal-vga.png          # VGA text-mode capture (QEMU, x86-64 baseline)
 │   └── proxmox-vm250-vga.png      # Real Proxmox VE 0 GB disk VM capture (Xeon E5-2670 v3, 12 cores)
 ├── shared/                        # Pure x86-64 NASM core reused across phases (3,857 lines)
 │   ├── constants.inc              # Linux syscalls, .asmbin v1/v2 header, runtime context offsets
@@ -200,7 +216,8 @@ llm.asm/
     ├── test_math.py               # Automated SIMD & math kernel unit test driver
     ├── verify_ref.py              # Independent NumPy Q8_0 + PyTorch FP32 parity harness
     ├── verify_os.py               # Phase 2 parity, SMP determinism, KVM benchmark & VGA capture suite
-    └── verify_train_ref.py        # Phase 3 per-tensor PyTorch CPU grad-check & AdamW trajectory suite
+    ├── verify_train_ref.py        # Phase 3 per-tensor PyTorch CPU grad-check & AdamW trajectory suite
+    └── web_chat.py                # Stdlib-only web chat UI for the AArch64 engine (0.0.0.0:8000)
 ```
 
 ---
@@ -227,8 +244,10 @@ Every phase is built on the same engineering rules: no runtime libraries, determ
 - **Phase 1 verification:** All math/SIMD kernels pass unit tests within `1e-7..1e-6` (`init_rope_freqs` FP64 `< 5e-14`) for both `FAST_Q8=1` and `FAST_Q8=0` across v1 FP32 and v2 FP16 scale formats. `FAST_Q8=1` matches PyTorch FP32 `Qwen3-0.6B` with `cosine = 0.9996517` and **64/64 exact greedy tokens** (`FAST_Q8=0` matches the Python Q8_0 reference with `cosine = 1.000000000`). Bit-exact deterministic from `1T` to `40T`.
 - **Phase 2 verification:** **100% token-exact and byte-for-byte identical** to Phase 1 across 5 test prompts (English, Russian UTF-8, arithmetic, `--think` mode), multi-turn KV-cache recall + `/clear`, and across `1..32` KVM vCPUs. Verified on QEMU KVM and a real Proxmox VE VM (Intel Xeon E5-2670 v3, 0 GB disk, BIOS GRUB ISO).
 - **Phase 3 verification:** Verified against PyTorch FP32 CPU on all **21 parameter tensors** (`worst max_abs_diff = 3.35e-8`, `min cosine_sim = 1.0000000000`), 10-step AdamW + cosine LR + grad-clip trajectory (`max_loss_diff = 4.77e-7`), and bit-exact determinism across `1T`, `8T`, and `16T`.
+- **AArch64 port verification:** the ported Phase 1 engine produces byte-identical tokens to the x86 oracle; the ported Phase 2 OS boots and generates under `qemu-system-aarch64` (KVM); the ported Phase 3 trainer passes the same PyTorch suite with all 21 tensors at `cosine_sim = 1.0000000000` and bit-exact `1T/8T/16T` determinism. Full details: [docs/AARCH64.md](docs/AARCH64.md).
 
 See each project's README for full tables, memory layouts, and reproduction steps:
+- [docs/AARCH64.md](docs/AARCH64.md) — **the AArch64 port (ship target)**
 - [01-qwen3-inference/README.md](01-qwen3-inference/README.md)
 - [02-baremetal-os/README.md](02-baremetal-os/README.md)
 - [03-minigpt-train/README.md](03-minigpt-train/README.md)
