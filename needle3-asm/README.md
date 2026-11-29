@@ -52,10 +52,35 @@ cd ..
 ```
 
 Weights come from `../checkpoints/needle3.safetensors` (fp16, unquantized;
-the engine computes in fp32). The decode loop currently recomputes the full
-forward per token (~0.8 s/token at T≈100 on this host) — a KV-cache
-incremental path is the obvious next optimization, along with a QEMU
-bare-metal harness (the engine is already no-libc).
+the engine computes in fp32). Decode uses a KV-cached single-position path
+(`decode_step`) with per-layer K/V caches and per-site engram caches —
+~50 ms/token at T≈100 on this host.
+
+## Bare-metal (QEMU)
+
+The same engine builds as a bare-metal ELF (`build/needle.elf`) with
+semihosting file I/O (`engine/sys_bare.inc`, `engine/boot_bare.S`,
+`engine/needle.ld`):
+
+```sh
+make -f engine/Makefile needle-bare
+make -f engine/Makefile run-bare     # qemu-system-aarch64 -M virt -cpu cortex-a57 ...
+```
+
+It boots on `-M virt`, loads the fp32 weights via ARM semihosting, decodes 32
+tokens, writes `data/gen_ids.i32` back to the host, and exits. `-cpu
+cortex-a57` (or any 64-bit CPU) is **required** — the virt machine's default
+CPU is 32-bit and the ELF loader will reject the image. `verify.sh` runs this
+stage automatically when qemu-system-aarch64 is installed.
+
+## Limitations
+
+- The prompt is read as pre-tokenized ids (`data/trace_prompt_ids.f32`);
+  there is no tokenizer in the asm (sentencepiece runs in the reference venv).
+- Context is capped at TMAX=256 positions (RoPE tables + KV caches); the
+  prompt is 99 tokens, so ~157 tokens of generation.
+- Compute is fp32 throughout (the reference model is bf16; fp32 matches it
+  to ~1e-6 relative, well within argmax tolerance).
 
 ## Reference runtime
 

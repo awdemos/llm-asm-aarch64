@@ -10,7 +10,11 @@
 //
 // Verify against data/trace_*.f32 goldens (numpy_ref, validated vs oracle).
 
+    .ifdef BAREMETAL
+    .include "engine/sys_bare.inc"
+    .else
     .include "engine/sys.inc"
+    .endif
     .include "engine/kernels.inc"
 
     // load a 32-bit constant into a register
@@ -135,17 +139,27 @@
 
     .section .bss
     .align 4
+    .global gt
 gt:     .skip GT_SIZE
 wsp:    .skip 8
+heap_ptr: .skip 8
 
     .section .text
+    .ifndef BAREMETAL
     .global _start
 _start:
+    .endif
+    .global needle_start
+needle_start:
     ldr     x19, [sp]                  // argc
     cmp     x19, #2
     b.lt    .Lusage
     ldr     x0, [sp, #16]              // argv[1] = n_gen (0 = verify)
     bl      atoi
+    cmp     x0, #TMAX-T0               // decode capacity guard
+    b.ls    .Lngen_ok
+    movz    x0, #TMAX-T0
+.Lngen_ok:
     adrp    x9, gt
     add     x9, x9, :lo12:gt
     str     x0, [x9, #GT_NGEN]
@@ -258,10 +272,6 @@ _start:
 
     // ---- decode mode (KV-cached single-position steps) ----
 .Ldecode:
-    adrp    x9, gt
-    add     x9, x9, :lo12:gt
-    movz    x10, #1
-    str     x10, [x9, #GT_DEBUG]
     movz    x20, #0                    // t (position being processed)
     adrp    x9, gt
     add     x9, x9, :lo12:gt
@@ -305,6 +315,12 @@ _start:
     add     x9, x16, x20, lsl #2
     str     w0, [x9, #4]
 .Lgen_next:
+    .ifdef BAREMETAL
+    movz    x0, #1
+    adrp    x1, msg_dot
+    add     x1, x1, :lo12:msg_dot
+    bl      sh_puts
+    .endif
     add     x20, x20, #1
     b       .Lgen
 .Lgen_done:
@@ -320,14 +336,24 @@ _start:
     bl      write_file
 
 .Lexit:
+    .ifdef BAREMETAL
+    mov     x0, xzr
+    b       exit
+    .else
     mov     x0, xzr
     movz    x8, #SYS_exit
     svc     #0
+    .endif
 
 .Lusage:
+    .ifdef BAREMETAL
+    mov     x0, #1
+    b       exit
+    .else
     mov     x0, #1
     movz    x8, #SYS_exit
     svc     #0
+    .endif
 
 // ----------------------------------------------------------------------------
 // forward(x0 = T)
@@ -3886,6 +3912,7 @@ path_o_craw:    .asciz "data/eng_craw.f32"
 path_o_cu:      .asciz "data/eng_cu.f32"
 path_o_cout:    .asciz "data/eng_cout.f32"
 path_o_declog:  .asciz "data/dec_logits.f32"
+msg_dot:        .asciz "."
 path_o_dsu:     .asciz "data/dec_u.f32"
 path_o_dsstream: .asciz "data/dec_stream.f32"
 path_o_dsattn:  .asciz "data/dec_attn.f32"

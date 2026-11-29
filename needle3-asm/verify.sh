@@ -51,3 +51,23 @@ ok &= m
 print("gen tokens   ", "PASS (32/32 exact)" if m else "FAIL")
 sys.exit(0 if ok else 1)
 EOF
+
+# optional: bare-metal run under QEMU (same 32-token decode via semihosting)
+if command -v qemu-system-aarch64 >/dev/null 2>&1; then
+    echo "== bare-metal (QEMU, semihosting) =="
+    make -f engine/Makefile needle-bare
+    rm -f data/gen_ids.i32
+    timeout 280 qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1G -nographic \
+        -semihosting -kernel build/needle.elf || true
+    $PY - <<'EOF2'
+import numpy as np, sys, os
+if not os.path.exists("data/gen_ids.i32"):
+    print("bare-metal: no gen_ids.i32 produced"); sys.exit(1)
+gen = np.fromfile("data/gen_ids.i32", np.int32)
+oracle = np.load("reference/oracle.npz")
+want = np.concatenate([oracle["prompt_ids"], oracle["gen_ids"]])
+m = (gen == want).all() and len(gen) == len(want)
+print("bare-metal gen", "PASS (32/32 exact)" if m else "FAIL")
+sys.exit(0 if m else 1)
+EOF2
+fi
