@@ -129,6 +129,17 @@ make arm64-check    # Smoke, scalar math, SIMD math, thread pool, model-header, 
 
 **Tested on NVIDIA DGX Spark** (`aarch64`, Cortex-X925/A725, Linux 7.0.0-1025-nvidia): `make arm64-check` passes — scalar math, SIMD math, thread pool, model header, ELF sanity — plus 1-thread inference smoke (~16 tok/s prefill, ~12 tok/s decode) and the x86->AArch64 parity harness.
 
+### Web Chat UI (`scripts/web_chat.py`)
+
+Zero-dependency (stdlib-only) web interface for the AArch64 inference engine:
+
+```bash
+make arm64
+python3 scripts/web_chat.py --port 8000     # serves on 0.0.0.0:8000
+```
+
+Each browser session gets its own persistent `--chat` process, so multi-turn conversations keep their KV-cache. Includes per-reply tok/s stats, a `/think` reasoning toggle, `/clear`, and an idle-session reaper.
+
 ---
 
 ## Repository Layout
