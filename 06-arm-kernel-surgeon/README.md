@@ -1,8 +1,12 @@
 # 06 — ARM Kernel Surgeon
 
-**Status: DESIGN** — an ARM-native, from-scratch counterpart to
+**Status: M0 DONE** — an ARM-native, from-scratch counterpart to
 [04-ring1-kernel-surgeon](../04-ring1-kernel-surgeon/) (which is AMD
-SVM/x86-64-only by design).
+SVM/x86-64-only by design). The M0 EL2 bootstrap (`hv/boot.S`, ~1,100 lines
+of GNU-as) boots an **unmodified Debian Linux 6.12.118 arm64** guest under
+the surgeon on `qemu-system-aarch64 -M virt,virtualization=on` (TCG) and
+runs it to a successful init + poweroff (`make run` → `JEV_GUEST_SUCCESS`).
+See [DESIGN.md](DESIGN.md) §11 for the M0 bring-up log and TCG pitfalls.
 
 A bare-metal **ARM EL2 hypervisor** that boots an unmodified arm64 Linux as
 its guest, intercepts fatal kernel faults (data/instruction aborts, `BRK`

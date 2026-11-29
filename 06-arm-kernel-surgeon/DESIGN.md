@@ -240,7 +240,7 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
   UEFI+TF-A with `VHE` — surgeon must then coexist with VHE or request
   non-VHE; flagged as an open hardware question for M6+).
 
-## 10. Open questions
+## 10. Open questions (pre-M0)
 
 1. Recovery-point policy after a patch: caller-frame rewind vs
    scenario-specific labels vs `panic`-notifier-style fixup table.
@@ -250,3 +250,56 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
    guest; multi-vCPU guests need List-register virtualization (real work).
 4. Whether Mode A's step-over cost is acceptable enough to ship as the
    default, or stays a research flag.
+
+
+---
+
+## 11. M0 bring-up log (2026-11-29) — DONE
+
+`hv/boot.S` boots stock Debian `6.12.118+deb13-arm64` (the 05 testbed
+vmlinuz/initrd/rootfs) to `JEV_GUEST_SUCCESS` + clean poweroff in ~7 s under
+TCG. What M0 actually contains:
+
+- Raw ARM64 Image header + EL2 entry; minimal EL2 MMU (1 GiB blocks: device
+  low 1 GiB, Normal-WB RAM); early `VBAR_EL2` with a full trap dump
+  (ESR/ELR/FAR/SPSR + instruction word via a guest page-table walker).
+- Guest bundle format (`scripts/mkbundle.py`): stock vmlinuz + initrd,
+  located via the QEMU DTB's `/chosen/linux,initrd-*`; DTB copied into the
+  guest window and patched in place (memory node shrunk to
+  `[0x42000000, 4 GiB)`, initrd relocated to `0x50000000`, `nokaslr`).
+- World entry: `HCR_EL2 = RW|ATA|TID3|API|APK`, `CNTHCTL` opened, ERET to
+  EL1 at the guest Image with `x0` = patched DTB.
+- EL2 trap handlers: PSCI HVC/SMC forward; generic MRS emulation (execute
+  the trapped instruction for real at EL2 via a scratch pad, write the
+  value back through a 31-entry Rt table); MSR-skip; PAC decode/emulate
+  (HINT skip + BTYPE clear, RETAA/BRAA/BLRAA forms); guest VA→PA walker
+  with **LPA2 level -1** support (the Debian kernel uses 52-bit VAs).
+
+Hard-won TCG/platform facts (each cost real debugging time):
+
+1. **QEMU TCG traps `PMINTENCLR_EL1`/`CTR_EL0` and all PAC ops to EL2**
+   even with `MDCR_EL2.TPM=0` / `HCR_EL2.API=1`. There is no ICH_*/vGIC and
+   no `ICC_SRE_EL2` under TCG, and `HCR_EL2.TID3` appears unimplemented.
+2. **`HCRX_EL2.MSCEN` (bit 11) must be set** or FEAT_MOPS (`setp/setm/sete`
+   — used by glibc memset) is UNDEFINED at EL0/EL1 (QEMU
+   `CheckMOPSEnabled`). This was the final "init dies with SIGILL" bug.
+3. **Run the guest with `-cpu max,pauth=off`**: with PAC visible, every
+   `paciasp`/`autiasp` traps (millions of times), and QEMU's TB-level BTYPE
+   tracking raises Branch-Target exceptions after trap-and-skip ERETs that
+   architecturally should be clean. With `pauth=off`, PAC ops are NOPs and
+   BTI works normally. (Real PAC virtualization = future work.)
+4. **Alignment faults with the MMU off**: EL2 MMU-off data accesses are
+   Device-nGnRnE — all multi-byte loads must be naturally aligned (FDT
+   parsing must use 32-bit loads).
+5. **Guest x0 must be saved/restored in every trap handler** (a VA-walk
+   helper that returned its result in x0 silently corrupted the guest's
+   icache-invalidate range → 16 GiB runaway loop).
+6. **DTB property names don't survive `streq`** (it clobbers x9): the
+   `linux,initrd-end` patch silently never applied (start > end → kernel
+   dropped the initrd).
+7. **L3 page descriptors are `0b11` too** — a level-3 "table" encoding is a
+   4K page, not a next-level table.
+8. **`msr elr_el2` not `elr_el1`** for the guest entry point (ERET consumes
+   ELR_EL2/SPSR_EL2).
+
+Next: M1 (stage-2 isolation + serial HUD multiplexing).
