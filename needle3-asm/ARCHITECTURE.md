@@ -85,3 +85,33 @@ format (or dequant to a form the engine consumes).
   tool-call outputs from the JAX reference.
 - **Logit/hidden golden** (N0b): hook the JAX model to dump per-layer hidden
   states + logits for a fixed prompt, to verify each asm kernel.
+
+## Weight layout (N1 — fp16 safetensors, 20 layers stacked)
+
+`checkpoints/needle3.safetensors` is **fp16, unquantized** (cactus-quants is a
+deploy-time repack, not in this file). 64 tensors; the 20 layers are stacked
+with a leading layer dim.
+
+- `embedding/embedding` [8192,768] (tied input + output head)
+- `stack/layers/block/self_attn/{q_proj[20,768,576], k_proj[20,768,96],
+  v_proj[20,768,128], out_proj[20,768,768], gate_proj[20,768,768],
+  q_norm[20,48], k_norm[20,48], q_taps[20,3,576], k_taps[20,3,96],
+  v_taps[20,3,128]}`
+- `stack/layers/block/hadamard_mlp/{w1a,w1b,w2a,w2b,w3a,w3b [20,32,32],
+  d1..d4 [20,1024], b2[20,1024], cond_v[20,768,8], cond_u[20,8,1024]}`
+- `stack/layers/block/{ZCRMSNorm_0,post_attn_norm,pre_hada_norm}/scale [20,768]`,
+  `attn_gate[20]`
+- `stack/mhc_{a,b,phi}_{pre,post,res}` — hyper-connection params
+  (phi_pre/post [20,3072,4], phi_res [20,3072,16], b_res [20,4,4]; 3072=4·768)
+- `stack/final_norm/scale [768]`
+- `engrams_{0..4}/{embedding[6,18432,128], key_proj[768,768],
+  value_proj[768,768], taps[4,768]}` (for layers 3,7,11,15,19)
+- `confidence_head/{gain[21,4], probes[21,4,768], query[4,768],
+  row_bias[4,21,4], proj/kernel[3072,1], proj/bias[1]}`
+
+## Tokenizer (N2 — sentencepiece)
+
+`reference/tokenizer.model` (+ `.vocab`), vocab 8192. Special ids: PAD=0,
+EOS=1, BOS=2, UNK=3, im_start=4, im_end=5, think 6/7, tools 8/9,
+tool_call 10/11, tool_result 12/13, context 14/15, extract 16/17, schema 18/19.
+Reference encode verified against the oracle (`reference/capture_oracle.py`).
