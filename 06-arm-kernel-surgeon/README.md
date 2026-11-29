@@ -1,16 +1,19 @@
 # 06 — ARM Kernel Surgeon
 
-**Status: M1 DONE** — an ARM-native, from-scratch counterpart to
+**Status: M2 DONE** — an ARM-native, from-scratch counterpart to
 [04-ring1-kernel-surgeon](../04-ring1-kernel-surgeon/) (which is AMD
-SVM/x86-64-only by design). The EL2 surgeon (`hv/boot.S`, ~1,400 lines of
+SVM/x86-64-only by design). The EL2 surgeon (`hv/boot.S`, ~1,600 lines of
 GNU-as) boots an **unmodified Debian Linux 6.12.118 arm64** guest under
 `qemu-system-aarch64 -M virt,virtualization=on` (TCG) with **stage-2
 isolation on** (`HCR_EL2.VM=1`): the surgeon's own 32 MiB is unmapped to the
 guest, guest RAM is RW, and the PL011 UART page is stage-2 read-only so every
 guest console byte is trapped and muxed through the surgeon (serial HUD).
-Boots to `JEV_GUEST_SUCCESS` + clean poweroff in ~15 s (`make run`), with a
-poweroff HUD line (`console bytes / uart-writes / s2-violations=0`). See
-[DESIGN.md](DESIGN.md) §11–12 for the M0/M1 bring-up logs and TCG pitfalls.
+**Mode-B interception works**: a hardware execute breakpoint on the guest's
+`panic()` (routed to EL2 via `MDCR_EL2.TDE`) traps a synthetic sysrq crash,
+dumps the full guest register state on the serial HUD, and applies the
+policy — `PASS` (disarm + resume into the panic) or `HALT` (freeze the
+guest until a console key arrives, then PASS). See [DESIGN.md](DESIGN.md)
+§11–13 for the bring-up logs and TCG pitfalls.
 
 A bare-metal **ARM EL2 hypervisor** that boots an unmodified arm64 Linux as
 its guest, intercepts fatal kernel faults (data/instruction aborts, `BRK`

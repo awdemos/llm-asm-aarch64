@@ -1,11 +1,12 @@
 // ============================================================================
-// 06-arm-kernel-surgeon — M1 EL2 bootstrap: stage-2 isolation + serial HUD mux
+// 06-arm-kernel-surgeon — M2 EL2 bootstrap: stage-2 isolation, serial HUD mux,
+// and Mode-B fault interception (hardware-breakpoint watch on a guest symbol)
 // Boots as a raw ARM64 Image at EL2 (qemu -M virt,virtualization=on -kernel),
 // unpacks a guest bundle (stock arm64 Linux Image + initrd) from -initrd,
 // patches the QEMU-generated DTB (memory window, initrd location), and
 // ERETs into the unmodified guest at EL1 with HCR_EL2.VM=1.
 //
-// Stage-2 map (4K granule, 39-bit IPA, VMID=1):
+// Stage-2 map (4K granule, 40-bit IPA, VMID=1):
 //   [0x00000000, 1 GiB)      Device (GIC, virtio-mmio, PCIe MMIO, PL011...)
 //   [0x09000000, +4K)        PL011 page READ-ONLY: guest TX writes fault to
 //                            EL2 and are emulated -> every console byte is
@@ -16,6 +17,12 @@
 //   [0x42000000, 4 GiB)      guest RAM, Normal RW (IPA == PA)
 //   [0x4010000000, +256 MiB) PCIe ECAM, Device
 //   [0x8000000000, +512 GiB) PCIe 64-bit MMIO window, Device (guest BARs)
+//
+// M2 watch: if the bundle carries a watch VA, a hardware execute breakpoint
+// (DBGBVR0/DBGBCR0_EL1, PMC=EL1) is armed on it and MDCR_EL2.TDE routes the
+// breakpoint exception to EL2. On hit: full guest state dump, then policy —
+// PASS disarms and resumes the guest into the trapped path; HALT freezes
+// the guest until a UART key arrives, then PASSes.
 // ============================================================================
 
 .equ PL011_BASE,        0x09000000
@@ -303,6 +310,35 @@ _start:
     mov     x2, x26
     bl      memcpy16
 
+    // ---- M2: arm watch point (if the bundle carries one) ----
+    // Hardware execute breakpoint on the watched guest symbol, routed to
+    // EL2 via MDCR_EL2.TDE. (An HVC patch was tried first: QEMU TCG treats
+    // non-PSCI HVC from EL1 as UNDEF delivered to the *guest*, and services
+    // all SMC as PSCI internally — so debug registers are the trap.)
+    ldr     x9, [x22, #40]              // watch_va
+    cbz     x9, .Lno_watch
+    ldr     x11, [x22, #56]             // policy (0=PASS, 1=HALT)
+    ldr     x12, =watch_policy
+    str     x11, [x12]
+    ldr     x11, =watch_va
+    str     x9, [x11]
+    msr     dbgbvr0_el1, x9             // break on execute at watch_va
+    movz    x10, #0x1E3                 // E | PMC=EL1 (0b01) | BAS=0b1111
+    msr     dbgbcr0_el1, x10
+    mrs     x10, mdscr_el1
+    orr     x10, x10, #0x8000           // MDSCR_EL1.MDE (bit 15): debug exc on
+    msr     mdscr_el1, x10
+    msr     oslar_el1, xzr              // clear OS lock
+    movz    x10, #0x100                 // MDCR_EL2.TDE: debug exc -> EL2
+    msr     mdcr_el2, x10
+    adr     x0, msg_watch_arm
+    bl      puts
+    ldr     x9, =watch_va
+    ldr     x0, [x9]
+    bl      puthex
+    bl      newline
+.Lno_watch:
+
     // ---- barriers: make everything visible to the guest ----
     dsb     sy
     ic      ialluis
@@ -314,7 +350,15 @@ _start:
     msr     hcr_el2, x9                 // VM=1: stage-2 isolation on (M1)
     msr     cptr_el2, xzr               // no FP/SIMD traps
     msr     hstr_el2, xzr
-    msr     mdcr_el2, xzr               // no PMU/debug traps (reset is UNKNOWN)
+    ldr     x9, =watch_va               // MDCR_EL2: TDE only when a watch is
+    ldr     x9, [x9]                    // armed (debug exceptions -> EL2);
+    cbz     x9, .Lmdcr_clear            // reset value is UNKNOWN so always
+    movz    x9, #0x100                  // write it
+    b       .Lmdcr_set
+.Lmdcr_clear:
+    movz    x9, #0
+.Lmdcr_set:
+    msr     mdcr_el2, x9
     // FEAT_FGT / FEAT_HCRX trap registers are also UNKNOWN at reset.
     // HCRX_EL2.MSCEN (bit 11) must be SET or FEAT_MOPS (setp/setm/sete)
     // is UNDEFINED at EL0/EL1 (QEMU CheckMOPSEnabled).
@@ -563,6 +607,8 @@ guest_sync:
     b.eq    .Lfwd
     cmp     x10, #0x17                  // SMC (AArch64)
     b.eq    .Lfwd
+    cmp     x10, #0x30                  // breakpoint from lower EL (watch hit)
+    b.eq    .Lwatch_hit
     cmp     x10, #0x18                  // trapped MSR/MRS
     b.eq    .Lsysreg
     cmp     x10, #0x09                  // trapped PAC instruction
@@ -1141,6 +1187,124 @@ guest_sync:
     bl      newline
     b       halt
 
+// ============================================================================
+// M2 watch point hit (hvc #HVC_WATCH_IMM executed at the watched symbol).
+// Capture the full guest state, then apply the policy: PASS restores the
+// patched instruction and resumes the guest into the trapped path; HALT
+// freezes the guest until a UART key arrives, then PASSes.
+// ============================================================================
+.Lwatch_hit:
+    // gather x0-x30 + sp_el1 into regdump (live regs first-hand; x0/x9-x14/
+    // x30 come from the guest_sync frame). puts/puthex preserve x19-x21/x30,
+    // so nothing live is lost before it is stored.
+    adr     x9, regdump
+    ldr     x10, [sp, #56]              // guest x0
+    str     x10, [x9]
+    str     x1, [x9, #8]
+    str     x2, [x9, #16]
+    str     x3, [x9, #24]
+    str     x4, [x9, #32]
+    str     x5, [x9, #40]
+    str     x6, [x9, #48]
+    str     x7, [x9, #56]
+    str     x8, [x9, #64]
+    ldr     x10, [sp, #0]               // saved x9
+    str     x10, [x9, #72]
+    ldr     x10, [sp, #8]               // saved x10
+    str     x10, [x9, #80]
+    ldr     x10, [sp, #16]              // saved x11
+    str     x10, [x9, #88]
+    ldr     x10, [sp, #24]              // saved x12
+    str     x10, [x9, #96]
+    ldr     x10, [sp, #32]              // saved x13
+    str     x10, [x9, #104]
+    ldr     x10, [sp, #40]              // saved x14
+    str     x10, [x9, #112]
+    str     x15, [x9, #120]
+    str     x16, [x9, #128]
+    str     x17, [x9, #136]
+    str     x18, [x9, #144]
+    str     x19, [x9, #152]
+    str     x20, [x9, #160]
+    str     x21, [x9, #168]
+    str     x22, [x9, #176]
+    str     x23, [x9, #184]
+    str     x24, [x9, #192]
+    str     x25, [x9, #200]
+    str     x26, [x9, #208]
+    str     x27, [x9, #216]
+    str     x28, [x9, #224]
+    str     x29, [x9, #232]
+    ldr     x10, [sp, #48]              // saved x30
+    str     x10, [x9, #240]
+    mrs     x10, sp_el1
+    str     x10, [x9, #248]
+
+    adr     x0, msg_watch
+    bl      puts
+    adr     x19, regdump
+    movz    x20, #0
+.Lwd_loop:
+    adr     x0, msg_x
+    bl      puts
+    lsr     x0, x20, #4
+    bl      putnib
+    and     x0, x20, #15
+    bl      putnib
+    adr     x0, msg_eq
+    bl      puts
+    ldr     x0, [x19], #8
+    bl      puthex
+    add     x20, x20, #1
+    and     x9, x20, #3
+    cbnz    x9, .Lwd_nonl
+    bl      newline
+.Lwd_nonl:
+    cmp     x20, #31
+    b.ne    .Lwd_loop
+    bl      newline
+    adr     x0, msg_spel1
+    bl      puts
+    ldr     x0, [x19]                   // regdump[31] = sp_el1
+    bl      puthex
+    adr     x0, msg_elr
+    bl      puts
+    mrs     x0, elr_el2
+    bl      puthex
+    adr     x0, msg_spsr
+    bl      puts
+    mrs     x0, spsr_el2
+    bl      puthex
+    adr     x0, msg_far
+    bl      puts
+    mrs     x0, far_el2
+    bl      puthex
+    bl      newline
+
+    ldr     x9, =watch_policy
+    ldr     x9, [x9]
+    cbz     x9, .Lwatch_pass
+    adr     x0, msg_halt
+    bl      puts
+    // drain any stale RX bytes (chardev connect events etc.) before waiting
+.Lhalt_drain:
+    ldr     x9, =PL011_BASE
+    ldr     w10, [x9, #UART_FR]
+    tbnz    w10, #4, .Lhalt_wait        // RXFE: FIFO empty -> start waiting
+    ldr     w10, [x9, #UART_DR]         // discard stale byte
+    b       .Lhalt_drain
+.Lhalt_wait:
+    ldr     x9, =PL011_BASE
+    ldr     w10, [x9, #UART_FR]
+    tbnz    w10, #4, .Lhalt_wait        // RXFE: wait for a key
+    ldr     w10, [x9, #UART_DR]         // consume it
+.Lwatch_pass:
+    adr     x0, msg_pass
+    bl      puts
+    msr     dbgbcr0_el1, xzr            // disarm the watch breakpoint
+    isb
+    b       .Ldone                      // ELR = watch VA: execute it for real
+
 trap_dump:
     stp     x0, x1, [sp, #-32]!
     stp     x2, x30, [sp, #16]
@@ -1329,6 +1493,15 @@ newline:
     mov     w0, #'\n'
     b       putc
 
+// putnib(w0 = 0..15) — print one hex digit
+putnib:
+    cmp     w0, #10
+    add     w0, w0, #'0'
+    b.lo    .Lpn
+    add     w0, w0, #('a' - '0' - 10)
+.Lpn:
+    b       putc
+
 // print_stats: M1 HUD poweroff line (guest console bytes / emulated UART
 // writes / stage-2 violations). Clobbers x0/x9; safe from any trap context.
 print_stats:
@@ -1403,6 +1576,13 @@ msg_dbg_walk:    .asciz "ARM-SURGEON: dbg walk done\n"
 msg_dbg_istart:  .asciz "ARM-SURGEON: dbg patched initrd-start lo="
 msg_walkfail:    .asciz "ARM-SURGEON: WALKFAIL va="
 msg_sysinsn:     .asciz "ARM-SURGEON: SYS-SKIP insn="
+msg_watch_arm:   .asciz "ARM-SURGEON M2: watch armed va="
+msg_watch:       .asciz "\nARM-SURGEON M2: WATCH HIT - guest state:\n"
+msg_x:           .asciz " x"
+msg_eq:          .asciz "="
+msg_spel1:       .asciz " sp_el1="
+msg_halt:        .asciz "ARM-SURGEON M2: POLICY=HALT - guest frozen; press any key to PASS\n"
+msg_pass:        .asciz "ARM-SURGEON M2: POLICY=PASS - restored insn, resuming\n"
 s_powerdown:     .asciz "Power down"
 msg_tcr:         .asciz " tcr1="
 msg_ttbr1:       .asciz " ttbr1="
@@ -1429,6 +1609,9 @@ uart_tx_count:   .skip 8
 uart_wr_count:   .skip 8
 pdn_idx:         .skip 8
 stats_printed:   .skip 8
+watch_va:        .skip 8
+watch_policy:    .skip 8
+regdump:         .skip 256
 .balign 4096
 s2_l0:           .skip 4096
 s2_l1:           .skip 4096
