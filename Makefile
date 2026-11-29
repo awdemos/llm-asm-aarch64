@@ -100,7 +100,11 @@ arm64-test-math: $(ARM64_BUILD)/test_math.o $(ARM64_BUILD)/syscalls.o $(ARM64_BU
 	$(AARCH64_LD) $^ -o $(BUILD)/test_math_aarch64
 	python3 scripts/test_math.py $(BUILD)/test_math_aarch64
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64-smoke arm64-test-math-scalar arm64-test-math
+arm64-test-threads: $(ARM64_BUILD)/test_threads.o $(ARM64_BUILD)/syscalls.o $(ARM64_BUILD)/math.o $(ARM64_BUILD)/matmul.o $(ARM64_BUILD)/threads.o
+	$(AARCH64_LD) $^ -o $(ARM64_BUILD)/test_threads
+	python3 scripts/check_threads_aarch64.py
+
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads
 
 all: inference $(TEST) os train
 
