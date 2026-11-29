@@ -56,6 +56,12 @@ model_init:
     sub     sp, sp, #STAT_SIZE
 
     adr     x19, g_ctx
+.ifdef BARE_METAL
+    // Bare-metal: x0 = model base in physical RAM, x1 = size, x2 = max_seq_override
+    mov     x21, x0                     // mmap_base
+    mov     x20, x1                     // file size
+    mov     x22, x2                     // max_seq_override
+.else
     mov     x22, x1                     // max_seq_override
 
     // Open .asmbin read-only
@@ -84,7 +90,9 @@ model_init:
 
     tst     x21, x21
     b.mi    .Lmi_err_mmap
-
+.endif
+.Lmi_verify:
+    
     // Verify header magic and version (v2 fp16 scales required)
     ldr     w9, [x21, #HDR_MAGIC]
     movz    w10, #0x5341
@@ -280,13 +288,14 @@ model_init:
     subs    x10, x10, #1
     b.ne    .Lmi_reloc_lp
 
+    
     // Precompute exact FP64 RoPE inverse frequencies
     ldr     x0, [x19, #CTX_BUF_INV_FREQ]
     ldr     x1, [x19, #CTX_HEAD_DIM]
     ldr     s0, [x19, #CTX_ROPE_THETA]
     bl      init_rope_freqs
 
-    mov     x0, xzr                     // success!
+        mov     x0, xzr                     // success!
     b       .Lmi_ret
 
 .Lmi_err_arena:
@@ -301,6 +310,7 @@ model_init:
     bl      sys_munmap
     mov     x0, #-3
     b       .Lmi_ret
+.ifndef BARE_METAL
 .Lmi_err_mmap:
     mov     x0, #-2
     b       .Lmi_ret
@@ -309,6 +319,7 @@ model_init:
     bl      sys_close
 .Lmi_err:
     mov     x0, #-1
+.endif
 .Lmi_ret:
     add     sp, sp, #STAT_SIZE
     ldp     x25, x30, [sp, #48]
