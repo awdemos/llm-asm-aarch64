@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Inkling-asm I0b-alt — CPU reference forward pass (numpy, single sequence).
 
-A from-scratch numpy implementation of the inkling2_loop text forward pass,
+*** SUPERSEDED / WRONG ARCHITECTURE ***  This implements single-pass
+`inkling2`, but the model is `inkling2_loop` — a recurrent architecture whose
+core layers (6..17) run 3x with cross-pass message gates. This file is kept
+for reference only; it does NOT reproduce the model (predicts the wrong token).
+The authoritative oracle is the HF model — see reference/hf_intermediates.npz
+(per-layer-pass hidden states) captured by reference/capture_intermediates.py.
+A correct numpy reference must implement the loop (see ARCHITECTURE.md).
+
+A from-scratch numpy implementation of the inkling2 text forward pass,
 used to (a) validate our understanding against the golden server output and
 (b) serve as the per-layer reference the bare-metal asm kernels are verified
 against — all on CPU, no GPU/server contention.
