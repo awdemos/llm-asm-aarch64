@@ -68,10 +68,16 @@ make -f engine/Makefile run-bare     # qemu-system-aarch64 -M virt -cpu cortex-a
 ```
 
 It boots on `-M virt`, loads the fp32 weights via ARM semihosting, decodes 32
-tokens, writes `data/gen_ids.i32` back to the host, and exits. `-cpu
+tokens, writes `data/gen_ids.i32` back to the host, and exits — **verified
+32/32 tokens identical to the JAX oracle, ~90 s under TCG**. `-cpu
 cortex-a57` (or any 64-bit CPU) is **required** — the virt machine's default
 CPU is 32-bit and the ELF loader will reject the image. `verify.sh` runs this
 stage automatically when qemu-system-aarch64 is installed.
+
+Bare-metal gotchas encoded in the boot stub: CPACR_EL1.FPEN must be set
+(qemu boots with FP trapped), and all engine code must live in `.text` —
+an include that leaves the assembler in `.rodata` will misalign functions
+and the linker silently truncates misaligned `bl` targets.
 
 ## Limitations
 
