@@ -1,3 +1,4 @@
 runs/
 *.asmbin
 __pycache__/
+bpe_tables.json
