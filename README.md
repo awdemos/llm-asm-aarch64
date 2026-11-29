@@ -25,10 +25,6 @@ The x86-64 baseline is hand-written `nasm` assembly (`17,252` lines: math kernel
 
 ![asm-llm-aarch64 web chat UI with a live response](assets/web-chat.png)
 
-### Phase 2: Running Live on a Proxmox VE VM (0 GB Disk, Intel Xeon E5-2670 v3, 12 Cores) — x86-64 baseline
-
-![Running on Real Proxmox VE VM (0 GB Disk, Intel Xeon KVM)](assets/proxmox-vm250-vga.png)
-
 ### Phase 3: Pure-Assembly Live 80x24 UTF-8 Braille TUI (`build/asm-gpt-train`)
 
 ```text
@@ -164,8 +160,7 @@ llm-asm-aarch64/
 │   └── superpowers/               # Original port plan + specs (historical)
 ├── assets/
 │   ├── web-chat.png               # Live web chat UI capture (AArch64 engine, README hero)
-│   ├── baremetal-vga.png          # VGA text-mode capture (QEMU, x86-64 baseline)
-│   └── proxmox-vm250-vga.png      # Real Proxmox VE 0 GB disk VM capture (Xeon E5-2670 v3, 12 cores)
+│   └── baremetal-vga.png          # VGA text-mode capture (QEMU, x86-64 baseline)
 ├── shared/                        # Pure x86-64 NASM core reused across phases (3,857 lines)
 │   ├── constants.inc              # Linux syscalls, .asmbin v1/v2 header, runtime context offsets
 │   ├── syscalls.asm               # Raw Linux syscalls + string/number formatting helpers
@@ -240,7 +235,7 @@ Every phase is built on the same engineering rules: no runtime libraries, determ
 
 - **Shared assembly core (`shared/`):** Phase 2 compiles the exact same `math.asm`, `matmul.asm`, `tokenizer.asm`, and `transformer.asm` with `-DBARE_METAL` (swapping Linux `mmap`/`clone`/`write` for physical Multiboot modules, APIC spin-barriers, and VGA+COM1 drivers). Phase 3 reuses `syscalls.asm` and `math.asm`.
 - **Phase 1 verification:** All math/SIMD kernels pass unit tests within `1e-7..1e-6` (`init_rope_freqs` FP64 `< 5e-14`) for both `FAST_Q8=1` and `FAST_Q8=0` across v1 FP32 and v2 FP16 scale formats. `FAST_Q8=1` matches PyTorch FP32 `Qwen3-0.6B` with `cosine = 0.9996517` and **64/64 exact greedy tokens** (`FAST_Q8=0` matches the Python Q8_0 reference with `cosine = 1.000000000`). Bit-exact deterministic from `1T` to `40T`.
-- **Phase 2 verification:** **100% token-exact and byte-for-byte identical** to Phase 1 across 5 test prompts (English, Russian UTF-8, arithmetic, `--think` mode), multi-turn KV-cache recall + `/clear`, and across `1..32` KVM vCPUs. Verified on QEMU KVM and a real Proxmox VE VM (Intel Xeon E5-2670 v3, 0 GB disk, BIOS GRUB ISO).
+- **Phase 2 verification:** **100% token-exact and byte-for-byte identical** to Phase 1 across 5 test prompts (English, Russian UTF-8, arithmetic, `--think` mode), multi-turn KV-cache recall + `/clear`, and across `1..32` KVM vCPUs. Verified on QEMU KVM.
 - **Phase 3 verification:** Verified against PyTorch FP32 CPU on all **21 parameter tensors** (`worst max_abs_diff = 3.35e-8`, `min cosine_sim = 1.0000000000`), 10-step AdamW + cosine LR + grad-clip trajectory (`max_loss_diff = 4.77e-7`), and bit-exact determinism across `1T`, `8T`, and `16T`.
 - **AArch64 port verification:** the ported Phase 1 engine produces byte-identical tokens to the x86 oracle; the ported Phase 2 OS boots and generates under `qemu-system-aarch64` (KVM); the ported Phase 3 trainer passes the same PyTorch suite with all 21 tensors at `cosine_sim = 1.0000000000` and bit-exact `1T/8T/16T` determinism. Full details: [docs/AARCH64.md](docs/AARCH64.md).
 
