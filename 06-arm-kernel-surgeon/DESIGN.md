@@ -222,7 +222,7 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
 | M0 | EL2 hello + guest boot | unmodified Linux boots to shell under surgeon on qemu `-M virt,virtualization=on` (TCG) | low — Phase 2 `boot.S` is 80% of this |
 | M1 | Stage-2 isolation + serial HUD | guest runs with surgeon/model/arena unmapped; HUD interleaves with guest console | low — **DONE 2026-11-29** |
 | M2 | Mode-B interception | synthetic guest `panic()` trapped at watched symbol; state dump on serial; PASS/HALT paths work | medium (step-over dance) — **DONE 2026-11-29** |
-| M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven |
+| M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven — **DONE 2026-11-29** |
 | M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) |
 | M5 | Corpus + SFT + GRPO | ≥600 arm64 scenarios; SFT model ≥90% L1/L2; GRPO with L3 reward | medium (compute: CPU-only GRPO is slow; fine at 0.6B with LoRA) |
 | M6 | Eval + demo | held-out pass@1 report mirroring 04's table; serial-capture demo | — |
@@ -430,3 +430,69 @@ Hard-won facts (each cost real debugging time):
 
 Next: M3 (engine in the loop — Qwen3-0.6B generates a 3-line decision for a
 captured fault, on worker cores, guest frozen).
+
+---
+
+## 14. M3 bring-up log (2026-11-29) — DONE
+
+The inference engine is in the loop. `make run-watch` now: boots the guest,
+traps the synthetic `panic()` via the M2 hardware breakpoint, dumps state,
+**hands the captured fault to Qwen3-0.6B (Q8) running on a second vCPU at
+EL2 while the guest is frozen**, prints the model's 3-line decision on the
+HUD, then applies the policy. Sample decision for the sysrq crash:
+
+```
+ACTION: PASS_TO_LINUX
+REASON: The fault is a hypervisor-induced issue, and passing it to the Linux kernel is the correct approach to resolve it.
+CONFIDENCE: High.
+```
+
+Architecture:
+
+- **SMP surgeon**: `-smp 2`. QEMU holds secondaries in reset, so the boot
+  CPU onlines CPU1 itself via PSCI `CPU_ON` (SMC) — and QEMU starts it at
+  **EL2** (verified), MMU off. The worker sets up its own stack/vectors/MMU
+  (sharing the boot CPU's `l1_table`), inits the engine, and parks in a
+  mailbox loop. The guest is kept from onlining CPU1 by an FDT patch
+  (`/cpus/cpu@1/enable-method` `"psci"`→`"none"`, in-place same-length).
+- **Engine**: the repo's zero-libc AArch64 Qwen3 engine
+  (`aarch64/{math,matmul,threads,tokenizer,transformer}.S`, `BARE_METAL=1`)
+  is linked into the surgeon. `hv/engine_shim.S` provides the `sys_*`
+  surface (bump allocator over the arena, PL011 console, stubs) plus a
+  minimal one-shot greedy `run_inference` (prefill + decode, tokens streamed
+  to the HUD via `tok_write_stdout`).
+- **Memory map** (surgeon region grown to 1 GiB, stage-2 hole `L1[1]=0`):
+  image `@0x40080000`, Q8 model `@0x50000000` (643 MB via QEMU
+  `-device loader`, placed above QEMU's initrd staging at `0x48000000` to
+  avoid an overlap abort), engine arena `[0x77000000, 0x80000000)`. Guest
+  RAM moved to `[0x80000000, 4 GiB)` (2 GiB); guest kernel/DTB/initrd
+  relocated accordingly.
+- **Mailbox**: boot CPU formats a prompt (`prompt_build`: fault intro +
+  elr/esr/x0/x30 + the 3-action instruction) into `mbox_prompt`, sets
+  `mbox_cmd=1`; the worker tokenizes (chat template), runs greedy inference
+  (streaming tokens to the HUD), sets `mbox_done`; the boot CPU spins on
+  `mbox_done` (guest frozen) then applies the policy.
+
+Hard-won facts:
+
+1. **QEMU `-device loader` and `-initrd` must not overlap** — the loader
+   aborts with "Some ROM regions are overlapping". QEMU stages `-initrd` at
+   `0x48000000` here, so the model went to `0x50000000`.
+2. **Secondaries do NOT start at `_start`** under QEMU `-kernel` — they are
+   held in PSCI_OFF. The boot CPU must `CPU_ON` them; the target starts at
+   the given PA with **MMU off** (so the worker re-programs its own
+   TTBR/TCR/SCTLR from the shared `l1_table`) and at **EL2**.
+3. **The guest will try to online every `/cpus/cpu@N`** — neutralize the
+   extras in the FDT (`enable-method`→`"none"`). Note cpu@N nodes are at
+   FDT **depth 2** (`/cpus/cpu@N`), not depth 1 — the first patch attempt
+   watched the wrong depth and silently never applied (the guest's CPU_ON
+   then failed only because the surgeon already owned the CPU).
+4. **Engine at EL2 just works** with `CPTR_EL2=0` (FP/SIMD on) and a Normal
+   WB EL2 mapping; `model_init(base, size, max_seq)` + `tp_init(1)`
+   (single-threaded — the engine's clone/futex pool is Linux-only).
+5. **TCG inference is slow**: the 3-line decision took ~4 min (guest frozen;
+   the kernel's soft-lockup watchdog fires at 229 s — cosmetic). Fine for
+   M3; M5 batch work will want a faster loop or fewer tokens.
+
+Next: M4 (PATCH_WORD + resume — validator rejects hostile patches, guest
+continues past a NULL-deref).
