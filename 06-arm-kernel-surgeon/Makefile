@@ -41,9 +41,10 @@ surgeon: $(BUILD)/surgeon.img
 bundle: $(BUILD)/guest.bundle
 
 run: $(BUILD)/surgeon.img $(BUILD)/guest.bundle
+	@mkdir -p runs
 	$(QEMU) -kernel $(BUILD)/surgeon.img -initrd $(BUILD)/guest.bundle \
 	  -virtfs local,path=$(WORKSPACE),mount_tag=workspace,security_model=none,id=jev \
 	  -drive file=$(GUEST_ROOTFS),format=raw,if=virtio,snapshot=on \
-	  -append "$(GUEST_APPEND)" 2>&1 | tee runs/m0-serial.log
+	  -append "$(GUEST_APPEND)" 2>&1 | tee runs/m1-serial.log
 
 .PHONY: surgeon bundle run
