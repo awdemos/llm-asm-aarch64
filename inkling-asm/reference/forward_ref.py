@@ -91,6 +91,8 @@ class Model:
         self.route_scale = self.c["route_scale"]
         self.eps = self.c["rms_norm_eps"]
         self._w = {}
+        self._ec = {}   # persistent (layer, expert) -> (W13, W2)
+        self._el = {}   # per-layer raw expert tensors
 
     def W(self, name):
         if name not in self._w:
@@ -100,22 +102,32 @@ class Model:
             self._w[name] = a.astype(F32)
         return self._w[name]
 
-    def expert(self, layer, e):
+    def _layer_experts(self, layer):
+        """Load a layer's full expert tensors (evict others to bound memory)."""
+        if layer in self._el:
+            return self._el[layer]
+        self._el.clear()          # keep only the current layer (~0.5GB, not 12GB)
         p = f"model.llm.layers.{layer}.mlp.experts."
-        w13, dt13 = self.st.load(p + "w13_weight")
-        s13, _ = self.st.load(p + "w13_weight_scale")
-        w2, dt2 = self.st.load(p + "w2_weight")
-        s2, _ = self.st.load(p + "w2_weight_scale")
-        if dt13 == "U8":   # NVFP4 (layers 0-19): fp4 + e4m3/16 + amax
-            a13, _ = self.st.load(p + "w13_weight_amax")
-            d13, _ = self.st.load(p + "w13_weight_outer_scale_denominator")
-            a2, _ = self.st.load(p + "w2_weight_amax")
-            d2, _ = self.st.load(p + "w2_weight_outer_scale_denominator")
-            W13 = dequant_nvfp4(w13[e], s13[e], a13[e], d13[0])
-            W2 = dequant_nvfp4(w2[e], s2[e], a2[e], d2[0])
-        else:              # MXFP8 (layers 20-23): e4m3 weights + e8m0 scale/32
-            W13 = dequant_mxfp8(w13[e], s13[e])
-            W2 = dequant_mxfp8(w2[e], s2[e])
+        d = {"w13": self.st.load(p + "w13_weight"),
+             "s13": self.st.load(p + "w13_weight_scale")[0],
+             "w2": self.st.load(p + "w2_weight"),
+             "s2": self.st.load(p + "w2_weight_scale")[0]}
+        if d["w13"][1] == "U8":   # NVFP4
+            d["a13"] = self.st.load(p + "w13_weight_amax")[0]
+            d["d13"] = self.st.load(p + "w13_weight_outer_scale_denominator")[0]
+            d["a2"] = self.st.load(p + "w2_weight_amax")[0]
+            d["d2"] = self.st.load(p + "w2_weight_outer_scale_denominator")[0]
+        self._el[layer] = d
+        return d
+
+    def expert(self, layer, e):
+        d = self._layer_experts(layer)
+        if d["w13"][1] == "U8":   # NVFP4 (layers 0-19)
+            W13 = dequant_nvfp4(d["w13"][0][e], d["s13"][e], d["a13"][e], d["d13"][0])
+            W2 = dequant_nvfp4(d["w2"][0][e], d["s2"][e], d["a2"][e], d["d2"][0])
+        else:                     # MXFP8 (layers 20-23)
+            W13 = dequant_mxfp8(d["w13"][0][e], d["s13"][e])
+            W2 = dequant_mxfp8(d["w2"][0][e], d["s2"][e])
         return W13, W2
 
     # ---- components ----
@@ -244,15 +256,19 @@ class Model:
         logits = linear(x, self.W(pref + "gate.weight"))          # [T,128]
         scores = sigmoid(logits)
         bias = self.W(pref + "gate.bias")
-        idx = np.argsort(-(scores + bias[None]), axis=-1)[:, :8]  # top-8
+        idx = np.argsort(-(scores + bias[None]), axis=-1)[:, :8]  # [T,8]
         out = np.zeros_like(x)
+        cache = {}   # per-layer expert cache (bounded memory)
         for t in range(T):
             sel = idx[t]
             w = scores[t, sel]
             w = w / (w.sum() + 1e-20) * self.route_scale
             acc = np.zeros(self.H, F32)
             for wi, e in zip(w, sel):
-                W13, W2 = self.expert(layer, int(e))
+                e = int(e)
+                if e not in cache:
+                    cache[e] = self.expert(layer, e)
+                W13, W2 = cache[e]
                 gu = W13 @ x[t]
                 gate, up = gu[:self.inter], gu[self.inter:]
                 h = softcap(gate, self.gate_cap) * sigmoid(gate) * softcap(up, self.up_cap)
@@ -268,7 +284,7 @@ class Model:
         if layer == 0:
             q_in = k_in = v_in = x
         else:
-            aq = self.W(f"model.llm.attn_res.attn_queries.{layer}")
+            aq = self.W(f"model.llm.attn_res.attn_queries.{layer - 1}")  # layers 1..23
             outs = self.block_residual(block_states, x, aq)
             if len(outs) == 3:
                 q_in, k_in, v_in = outs
