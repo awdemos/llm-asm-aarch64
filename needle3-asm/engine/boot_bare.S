@@ -5,9 +5,21 @@
     .section .text
     .global _start
 _start:
+    // enable FP/SIMD at EL1 (CPACR_EL1.FPEN = 0b11) — trapped otherwise
+    mrs     x9, cpacr_el1
+    orr     x9, x9, #(0b11 << 20)
+    msr     cpacr_el1, x9
+    isb
     adrp    x0, _stack_top
     add     x0, x0, :lo12:_stack_top
     mov     sp, x0
+    // early marker
+    adrp    x0, prog_path
+    add     x0, x0, :lo12:prog_path
+    adrp    x1, msg_b
+    add     x1, x1, :lo12:msg_b
+    movz    x2, #2
+    bl      append_file
     // zero bss (gt, wsp, heap_ptr)
     adrp    x0, gt
     add     x0, x0, :lo12:gt
@@ -40,6 +52,8 @@ _start:
     b       .Lhang
 
     .section .rodata
+msg_b:  .asciz "B\n"
+prog_path: .asciz "data/bare_progress.txt"
 arg0:   .asciz "needle"
 arg1:   .asciz "32"
 msg_boot: .asciz "needle: bare-metal boot, decoding 32 tokens...\n"

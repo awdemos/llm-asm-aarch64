@@ -202,6 +202,49 @@ write_file:
     ldp     x19, x20, [sp], #48
     ret
 
+// append_file(x0=path, x1=buf, x2=bytes): open "ab", write, close
+    .global append_file
+append_file:
+    stp     x19, x20, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x30, [sp, #32]
+    mov     x19, x1                    // buf
+    mov     x20, x2                    // bytes
+    mov     x23, x0                    // path
+    mov     x0, x23
+    bl      strlen
+    sub     sp, sp, #32
+    str     x23, [sp, #0]
+    movz    x9, #9                     // mode "ab"
+    str     x9, [sp, #8]
+    str     x0, [sp, #16]
+    movz    x0, #SH_OPEN
+    mov     x1, sp
+    bl      sh_call
+    add     sp, sp, #32
+    mov     x21, x0                    // fd
+    cmp     x21, #0
+    b.lt    .Laf_done
+    sub     sp, sp, #32
+    str     x21, [sp, #0]
+    str     x19, [sp, #8]
+    str     x20, [sp, #16]
+    movz    x0, #SH_WRITE
+    mov     x1, sp
+    bl      sh_call
+    add     sp, sp, #32
+    sub     sp, sp, #16
+    str     x21, [sp, #0]
+    movz    x0, #SH_CLOSE
+    mov     x1, sp
+    bl      sh_call
+    add     sp, sp, #16
+.Laf_done:
+    ldp     x23, x30, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #48
+    ret
+
 // exit(x0=code)
     .global exit
 exit:
@@ -226,3 +269,5 @@ exit:
 msg_oom:       .asciz "needle: heap exhausted\n"
 msg_openfail:  .asciz "needle: cannot open weight file (run from needle3-asm/)\n"
 msg_exit:      .asciz "needle: exit\n"
+
+    .section .text

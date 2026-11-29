@@ -176,6 +176,14 @@ needle_start:
     adrp    x9, gt
     add     x9, x9, :lo12:gt
     str     x0, [x9, x21]
+    .ifdef BAREMETAL
+    adrp    x0, path_progress
+    add     x0, x0, :lo12:path_progress
+    adrp    x1, msg_dot
+    add     x1, x1, :lo12:msg_dot
+    movz    x2, #2
+    bl      append_file
+    .endif
     add     x20, x20, #24
     b       .Lmap
 .Lmap_done:
@@ -272,6 +280,14 @@ needle_start:
 
     // ---- decode mode (KV-cached single-position steps) ----
 .Ldecode:
+    .ifdef BAREMETAL
+    adrp    x0, path_progress
+    add     x0, x0, :lo12:path_progress
+    adrp    x1, msg_d
+    add     x1, x1, :lo12:msg_d
+    movz    x2, #2
+    bl      append_file
+    .endif
     movz    x20, #0                    // t (position being processed)
     adrp    x9, gt
     add     x9, x9, :lo12:gt
@@ -316,10 +332,12 @@ needle_start:
     str     w0, [x9, #4]
 .Lgen_next:
     .ifdef BAREMETAL
-    movz    x0, #1
+    adrp    x0, path_progress
+    add     x0, x0, :lo12:path_progress
     adrp    x1, msg_dot
     add     x1, x1, :lo12:msg_dot
-    bl      sh_puts
+    movz    x2, #2
+    bl      append_file
     .endif
     add     x20, x20, #1
     b       .Lgen
@@ -2450,6 +2468,16 @@ decode_step:
     subs    x12, x12, #1
     b.ne    .Lds_emb
 
+    .ifdef BAREMETAL
+    cbnz    x19, .Lds_mk0
+    adrp    x0, path_progress
+    add     x0, x0, :lo12:path_progress
+    adrp    x1, msg_s
+    add     x1, x1, :lo12:msg_s
+    movz    x2, #2
+    bl      append_file
+.Lds_mk0:
+    .endif
     // ---- engram indices for position t (on stack, 6 words)
     sub     sp, sp, #32
     adrp    x9, engram_seeds
@@ -2639,6 +2667,16 @@ decode_step:
     add     x22, x22, #1
     b       .Lds_esite
 .Lds_estream:
+    .ifdef BAREMETAL
+    cbnz    x19, .Lds_mk1
+    adrp    x0, path_progress
+    add     x0, x0, :lo12:path_progress
+    adrp    x1, msg_e
+    add     x1, x1, :lo12:msg_e
+    movz    x2, #2
+    bl      append_file
+.Lds_mk1:
+    .endif
     add     sp, sp, #32                // pop indices
 
     // ---- stream = broadcast x0 (4 lanes)
@@ -3629,6 +3667,19 @@ decode_step:
     add     x22, x22, #1
     b       .Lds_layer
 .Lds_final:
+    .ifdef BAREMETAL
+    cbnz    x19, .Lds_mk2
+    adrp    x0, path_progress
+    add     x0, x0, :lo12:path_progress
+    adrp    x1, msg_l
+    add     x1, x1, :lo12:msg_l
+    movz    x2, #2
+    bl      append_file
+.Lds_mk2:
+    .endif
+    // logits only needed once t >= T0-1 (skip during prefill)
+    cmp     x19, #T0-1
+    b.lt    .Lds_done
     // x_mean, x_final, logits
     WSADD   x0, x20, W_STREAM
     WSADD   x1, x20, W_XMEAN
@@ -3649,6 +3700,7 @@ decode_step:
     movz    x5, #8192
     movz    x6, #0
     bl      matmul_T
+.Lds_done:
     ldr     x30, [sp, #80]
     ldp     x27, x28, [sp, #64]
     ldp     x25, x26, [sp, #48]
@@ -3912,7 +3964,12 @@ path_o_craw:    .asciz "data/eng_craw.f32"
 path_o_cu:      .asciz "data/eng_cu.f32"
 path_o_cout:    .asciz "data/eng_cout.f32"
 path_o_declog:  .asciz "data/dec_logits.f32"
-msg_dot:        .asciz "."
+msg_dot:        .asciz ".\n"
+msg_d:          .asciz "D\n"
+msg_s:          .asciz "s\n"
+msg_e:          .asciz "e\n"
+msg_l:          .asciz "l\n"
+path_progress:  .asciz "data/bare_progress.txt"
 path_o_dsu:     .asciz "data/dec_u.f32"
 path_o_dsstream: .asciz "data/dec_stream.f32"
 path_o_dsattn:  .asciz "data/dec_attn.f32"

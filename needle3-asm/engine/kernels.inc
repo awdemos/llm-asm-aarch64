@@ -45,6 +45,8 @@
     .equ MPB_T,      128
     .equ MPB_OUT,    136
     .equ MPB_WS,     144
+    .section .text
+
     .equ EPS_BITS,   0x358637bd        // 1e-6 fp32
     .equ INV_SQRT48, 0x3e13cd3a        // 1/sqrt(48) fp32
 
