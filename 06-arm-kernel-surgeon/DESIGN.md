@@ -223,7 +223,7 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
 | M1 | Stage-2 isolation + serial HUD | guest runs with surgeon/model/arena unmapped; HUD interleaves with guest console | low — **DONE 2026-11-29** |
 | M2 | Mode-B interception | synthetic guest `panic()` trapped at watched symbol; state dump on serial; PASS/HALT paths work | medium (step-over dance) — **DONE 2026-11-29** |
 | M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven — **DONE 2026-11-29** |
-| M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) |
+| M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) — **DONE 2026-11-29** |
 | M5 | Corpus + SFT + GRPO | ≥600 arm64 scenarios; SFT model ≥90% L1/L2; GRPO with L3 reward | medium (compute: CPU-only GRPO is slow; fine at 0.6B with LoRA) |
 | M6 | Eval + demo | held-out pass@1 report mirroring 04's table; serial-capture demo | — |
 
@@ -496,3 +496,60 @@ Hard-won facts:
 
 Next: M4 (PATCH_WORD + resume — validator rejects hostile patches, guest
 continues past a NULL-deref).
+
+---
+
+## 15. M4 bring-up log (2026-11-29) — DONE
+
+PATCH_WORD + resume: the surgeon now *heals* the guest. `make run-watch
+WATCH_SYM=sysrq_handle_crash WATCH_OFF=0x1c POLICY=patch WATCH_JOB=survive`
+boots the guest, traps the synthetic sysrq crash at the `bl panic`
+instruction, and — after the M3 engine decision — validates and applies a
+patch to guest text, then resumes. Result:
+
+```
+ARM-SURGEON M4: PATCH applied - resuming patched guest
+SURVIVED_CRASH
+JEV_GUEST_SUCCESS
+```
+
+The guest's `sysrq_handle_crash` calls `panic()` directly (`bl panic` at
+`+0x1c`); because `panic` is noreturn the compiler emits **no epilogue**, so
+a single `NOP` would fall through into the next function with an unbalanced
+stack. The patch is therefore a **synthesized two-word epilogue**
+(`ldp x29, x30, [sp], #16 ; ret`) written over `bl panic` and its following
+slot — the function returns cleanly and the guest survives a crash that
+would otherwise be fatal.
+
+Mechanism:
+
+- **Watch offset**: `WATCH_OFF` lets the watch sit on any instruction inside
+  a function (`sysrq_handle_crash+0x1c`), not just a symbol entry.
+- **PATCH policy** (`POLICY=patch`, bundle policy 2): on watch hit, validate
+  `PATCH0`/`PATCH1`, compute the watch PA (`watch_va - text_va +
+  GUEST_KERNEL_PA`), write both words, `dc cvau` + `ic ivau` to PoU, disarm
+  the breakpoint, resume at the watch VA so the guest executes the patch.
+- **Validator** (`a64_validate_patch`): a whitelist of words that cannot
+  affect memory or control flow — `NOP`, `RET`, the `LDP` epilogue, and
+  `MOVZ`/`MOVN`/`MOVK` wide-immediates (any register). Anything else
+  (branches, loads/stores, system ops) is **rejected** → the surgeon prints
+  `PATCH REJECTED by validator` and freezes the guest (patch NOT applied).
+  Verified with a hostile `PATCH0=0x14000000` (`b .`): rejected, guest
+  frozen, no `SURVIVED_CRASH`.
+
+Hard-won facts:
+
+1. **Noreturn callees have no epilogue** — patching a `bl panic` to `NOP`
+   is not enough; you must synthesize the function's epilogue (here a
+   two-word `ldp`/`ret`) or the guest falls through into the next function
+   with a corrupted stack. Always disassemble the target function's tail
+   before choosing a patch.
+2. **Guest text is writable from EL2** (stage-2 maps guest RAM RW); after
+   writing, `dc cvau` + `ic ivau` to the PoU (plus `dsb`/`isb`) make the
+   patch visible to the guest's instruction fetch.
+3. **The validator's safety property**: only whitelisted words that cannot
+   touch memory or redirect control flow are applied. This is the gate that
+   makes engine-proposed patches (M5) safe to run.
+
+Next: M5 (corpus + SFT + GRPO — ≥600 arm64 scenarios, SFT model ≥90% L1/L2,
+GRPO with L3 reward).

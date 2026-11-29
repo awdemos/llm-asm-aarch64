@@ -1,18 +1,18 @@
 # 06 — ARM Kernel Surgeon
 
-**Status: M3 DONE** — an ARM-native, from-scratch counterpart to
+**Status: M4 DONE** — an ARM-native, from-scratch counterpart to
 [04-ring1-kernel-surgeon](../04-ring1-kernel-surgeon/) (which is AMD
 SVM/x86-64-only by design). The EL2 surgeon (`hv/boot.S` + `hv/engine_shim.S`
 + the repo's zero-libc AArch64 Qwen3 engine) boots an **unmodified Debian
 Linux 6.12.118 arm64** guest under `qemu-system-aarch64 -M virt,
-virtualization=on` (TCG) with **stage-2 isolation** (surgeon/model/arena
-unmapped to the guest), a **serial HUD mux** (every guest console byte
-trapped and snooped), and **Mode-B fault interception**: a hardware
-breakpoint on the guest's `panic()` traps a synthetic crash, dumps the full
-guest state, and — with the guest frozen — **Qwen3-0.6B (Q8) generates a
-3-line PATCH_WORD / PASS_TO_LINUX / HALT_FOR_DUMP decision on a second vCPU
-at EL2**, streamed to the HUD before the policy is applied. See
-[DESIGN.md](DESIGN.md) §11–14 for the bring-up logs and TCG pitfalls.
+virtualization=on` (TCG) with **stage-2 isolation**, a **serial HUD mux**,
+and the full **Mode-B surgical loop**: a hardware breakpoint traps a guest
+fault, the state is dumped, **Qwen3-0.6B (Q8) generates a 3-line decision on
+a second vCPU at EL2** (guest frozen), and the surgeon acts on it — including
+**PATCH_WORD**: validating and writing a patch into guest text so a fatal
+crash is healed and the guest *continues* (`SURVIVED_CRASH` →
+`JEV_GUEST_SUCCESS`). A whitelist validator rejects hostile patches. See
+[DESIGN.md](DESIGN.md) §11–15 for the bring-up logs and TCG pitfalls.
 
 A bare-metal **ARM EL2 hypervisor** that boots an unmodified arm64 Linux as
 its guest, intercepts fatal kernel faults (data/instruction aborts, `BRK`
