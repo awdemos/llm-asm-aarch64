@@ -250,6 +250,8 @@ class NumpyNeedle:
             res = (nx @ self.phi_res[li]).reshape(T, LANES, LANES)
             hres = sinkhorn(self.a_res[li] * res + self.b_res[li])
             stream = np.einsum("tij,tjc->tic", hres, stream) + hpost[:, :, None] * y[:, None, :]
+            if trace is not None:
+                trace[f"stream_{li}"] = stream.copy()
             if trace is not None and li == 0:
                 trace["l0_nx"], trace["l0_hpre"], trace["l0_u"] = nx, hpre, u
                 trace["l0_block_out"], trace["l0_hpost"], trace["l0_hres"] = bout, hpost, hres
