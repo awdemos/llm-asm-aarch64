@@ -163,6 +163,7 @@ llm-asm-aarch64/
 │   ├── AARCH64.md                 # AArch64 port: build/test/run, verification, porting notes
 │   └── superpowers/               # Original port plan + specs (historical)
 ├── assets/
+│   ├── web-chat.png               # Live web chat UI capture (AArch64 engine, README hero)
 │   ├── baremetal-vga.png          # VGA text-mode capture (QEMU, x86-64 baseline)
 │   └── proxmox-vm250-vga.png      # Real Proxmox VE 0 GB disk VM capture (Xeon E5-2670 v3, 12 cores)
 ├── shared/                        # Pure x86-64 NASM core reused across phases (3,857 lines)
