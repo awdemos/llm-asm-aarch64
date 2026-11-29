@@ -6,7 +6,7 @@
 
 The x86-64 baseline is hand-written `nasm` assembly (`17,252` lines: math kernels, AVX2+FMA+F16C GEMM/GEMV, BPE tokenizer, thread pool, bare-metal SMP kernel, analytical backward pass, AdamW, Braille TUI).
 
-## The Trilogy
+## The Projects
 
 **Block status — ship target is AArch64.** Phase 1 engine: DONE and verified on NVIDIA DGX Spark (see AArch64 port below). Phase 2 OS: DONE — AArch64 port boots in `qemu-system-aarch64` (x86-64 baseline below). Phase 3 trainer: DONE — AArch64 port passes the full PyTorch verification suite (all 21 gradient tensors `cosine_sim = 1.0000000000`, 10-step AdamW trajectory `max_loss_diff = 4.77e-7`, bit-exact across `1T/8T/16T`).
 
@@ -16,6 +16,8 @@ The x86-64 baseline is hand-written `nasm` assembly (`17,252` lines: math kernel
 | **[01-qwen3-inference/](01-qwen3-inference/)** | `build/asm-llm` | **14,712 B** *(14,008 B `FAST_Q8=0`)* | **0** | Static Linux ELF running `Qwen/Qwen3-0.6B` (Q8_0, built-in BPE tokenizer, GQA + QK-Norm + RoPE + SwiGLU, single-shot & `--chat` multi-turn KV-cache REPL). **`FAST_Q8=1` (default):** **`0.99965`** cosine & **64/64** exact greedy tokens vs PyTorch FP32. |
 | **[02-baremetal-os/](02-baremetal-os/)** | `build/asm-llm-os.elf` | **24,252 B** *(23,612 B `FAST_Q8=0`)* | **0** | Bootable bare-metal `Qwen3-0.6B` OS with no Linux or Windows. Multiboot 1 -> Long Mode -> AVX2/FMA/F16C -> ACPI/APIC SMP -> VGA + PS/2 + COM1 multi-turn KV-cache chat (`/clear`, `/think`, `/bench`). **AArch64 port DONE** (`02-baremetal-os/aarch64/`, ARM64 Image + DTB + PL011 serial, boots in `qemu-system-aarch64`). |
 | **[03-minigpt-train/](03-minigpt-train/)** | `build/asm-gpt-train` | **32,944 B** | **0** | From-scratch FP32 Mini-GPT trainer and sampler. Register-blocked `6x16` AVX2+FMA SGEMM, full analytical backward pass (**`1.0000000000`** cosine across all 21 gradient tensors vs PyTorch CPU), decoupled AdamW, **27,662 train tok/s**, live 80x24 Braille TUI, `val_loss 4.19 -> 1.51` on TinyShakespeare in 4 min. |
+| **[04-ring1-kernel-surgeon/](04-ring1-kernel-surgeon/)** | `04-ring1-kernel-surgeon/build/surgeon.elf` | **75,424 B** | **0** *(freestanding NASM + zero-libc C)* | Bare-metal Type-1 AMD SVM hypervisor (`Ring -1`) running beneath unmodified Linux `5.15` (`Ring 0`) with an embedded **MiniCPM5-2B `Q4_K_M`** engine across 24 LAPIC SMP cores, NPT memory isolation, live `efifb` HUD, static x86-64 patch validator, and single-level KVM verifier RL. **97.54% pass@1** (`119/122` unseen test scenarios, `0%` dangerous continues) vs **16.39%** base. |
+| **[05-ebpf-jev/](05-ebpf-jev/)** | `05-ebpf-jev/ml/out/ebpf_jev_model.bin` | **21,280 B** *(INT8 weights)* | **0** *(in-kernel eBPF LSM)* | Fixed-point INT8 recurrent decision model (`64 -> 64 -> 4` + FNV-1a 3-gram embeddings) running directly inside four Linux `6.12.118` eBPF LSM hooks (`21,457` verified insns / 1M limit, `0` floats, `0` tail calls, `0` userspace RTT). Carries 32-byte `h[32]` state in `BPF_MAP_TYPE_TASK_STORAGE` across `fork()`/`execve()`, blocks secret exfiltration with `-EPERM` at **5.65 µs** median hook latency (**12.25 µs** p99), **0** false denies / 1,000 across 3,840 unseen workflows (**75%** strict-gate recall vs **50%** stateless, **0.947** evasion F1), **500/500** `0-LSB` parity, and live atomic weight hot-swap. |
 
 ---
 
@@ -114,6 +116,16 @@ make train
 
 Full training, live Braille TUI, checkpoint chat loop, and PyTorch gradient check guide: **[03-minigpt-train/README.md](03-minigpt-train/README.md)**.
 
+### 4. Live-Patch Linux Ring 0 Crashes from Ring `-1` (`04-ring1-kernel-surgeon/`)
+
+```bash
+cd 04-ring1-kernel-surgeon
+make hv                                # Build 75 KB freestanding Ring -1 AMD SVM hypervisor (surgeon.elf)
+python3 verifier/kvm_verifier.py --selftest
+```
+
+Full architecture, QEMU nested-SVM + VNC demo, SFT/GRPO training, and KVM verifier guide: **[04-ring1-kernel-surgeon/README.md](04-ring1-kernel-surgeon/README.md)**.
+
 ---
 
 ## AArch64 NEON Port
@@ -203,6 +215,26 @@ llm-asm-aarch64/
 │       ├── kernels.S              # Forward/backward RMSNorm, RoPE, Causal MHA, SwiGLU, CE, AdamW, PRNG
 │       ├── model.S                # Arena layout, deterministic init, full fwd/bwd pass, sampler
 │       └── main.S                 # CLI, dataset, .gptckpt I/O, train/sample loop (headless, no TUI)
+├── 04-ring1-kernel-surgeon/       # Phase 4: Ring -1 AMD SVM hypervisor + MiniCPM5-2B live kernel patcher
+│   ├── README.md
+│   ├── ARCHITECTURE.md            # Physical memory map, NPT isolation, SVM intercepts
+│   ├── Makefile                   # Builds surgeon.elf, surgeon_crash.ko, initramfs, UEFI ISO
+│   ├── hv/                        # Bare-metal Ring -1 hypervisor (NASM + freestanding zero-libc C)
+│   ├── guest/                     # Ring 0 fault-injection test module (crash_mod) & KVM verifier module (bench_mod)
+│   ├── dataset/                   # 48-pilot & 600-scenario corpus + DeepSeek distillation script
+│   ├── verifier/                  # 3-tier single-level QEMU/KVM + Capstone safety verifier
+│   ├── training/                  # MiniCPM5-2B LoRA SFT, KVM-verified GRPO, eval, TensorBoard logger
+│   ├── dashboard/                 # Live FastAPI training & verifier telemetry dashboard
+│   └── scripts/                   # Initramfs/ISO builders, QEMU/VNC demos, GGUF/.r1m packers
+├── 05-ebpf-jev/                   # Phase 5: 21 KB INT8 recurrent decision model inside Linux 6.12 eBPF LSM
+│   ├── README.md
+│   ├── SPEC_CONTRACT.md           # Frozen binary weight pack & bit-exact fixed-point math contract
+│   ├── Makefile                   # Builds eBPF object, libbpf skeleton, warden, parity_check
+│   ├── bpf/                       # 4 LSM hooks + bpf_loop INT8 forward pass + ringbuf telemetry
+│   ├── src/                       # Userspace warden loader, --reload-weights hot-swap, parity & latency tools
+│   ├── ml/                        # Dataset generator, INT8 recurrent & GBDT trainers, 10s CPU aligner, pretrained 21 KB pack
+│   ├── demo/                      # Live curses kernel HUD, loopback listeners, 4 demo scripts
+│   └── testbed/                   # Disposable Debian trixie Linux 6.12 KVM builder, split-screen demo & 7-check verifier
 └── scripts/
     ├── export_weights.py          # Offline HuggingFace Qwen3-0.6B -> .asmbin (Q8_0) converter
     ├── mkiso.sh                   # Bootable BIOS+UEFI hybrid GRUB Multiboot 1 ISO builder
@@ -238,12 +270,16 @@ Every phase is built on the same engineering rules: no runtime libraries, determ
 - **Phase 2 verification:** **100% token-exact and byte-for-byte identical** to Phase 1 across 5 test prompts (English, Russian UTF-8, arithmetic, `--think` mode), multi-turn KV-cache recall + `/clear`, and across `1..32` KVM vCPUs. Verified on QEMU KVM.
 - **Phase 3 verification:** Verified against PyTorch FP32 CPU on all **21 parameter tensors** (`worst max_abs_diff = 3.35e-8`, `min cosine_sim = 1.0000000000`), 10-step AdamW + cosine LR + grad-clip trajectory (`max_loss_diff = 4.77e-7`), and bit-exact determinism across `1T`, `8T`, and `16T`.
 - **AArch64 port verification:** the ported Phase 1 engine produces byte-identical tokens to the x86 oracle; the ported Phase 2 OS boots and generates under `qemu-system-aarch64` (KVM); the ported Phase 3 trainer passes the same PyTorch suite with all 21 tensors at `cosine_sim = 1.0000000000` and bit-exact `1T/8T/16T` determinism. Full details: [docs/AARCH64.md](docs/AARCH64.md).
+- **Phase 4 verification (`04-ring1-kernel-surgeon/`):** MiniCPM5-2B GRPO achieves **`97.54%` pass@1 (`119/122`)** on unseen held-out fault scenarios (`16.39%` base) with **`0%` dangerous continues** under the 3-tier QEMU/KVM verifier, and runs end-to-end inside Ring `-1` (`75 KB` `surgeon.elf`, 24 LAPIC SMP cores, 2 GiB read-only NVDIMM unmapped in AMD NPT) to live-patch `#PF`/`#DE`/`#UD`, delegate `extable`, and freeze `lock_held` faults.
+- **Phase 5 verification (`05-ebpf-jev/`):** Passed the real Linux `6.12.118` eBPF verifier across all 4 LSM hooks (`74` / `5,775` / `6,035` / `21,457` insns out of 1M, `0` floats, `0` tail calls), `500/500` `0-LSB` bit-exact Python/C/eBPF parity, `7/7` live KVM acceptance checks, `5.65 µs` median (`12.25 µs` p99) hook latency over 10,000 UDP `connect()` calls, `0` false denies / 1,000 across 3,840 unseen workflows (`75%` strict-gate recall vs `50%` stateless, `0.947` evasion F1), and live atomic weight hot-swap (`gen #1 -> gen #2`).
 
 See each project's README for full tables, memory layouts, and reproduction steps:
 - [docs/AARCH64.md](docs/AARCH64.md) — **the AArch64 port (ship target)**
 - [01-qwen3-inference/README.md](01-qwen3-inference/README.md)
 - [02-baremetal-os/README.md](02-baremetal-os/README.md)
 - [03-minigpt-train/README.md](03-minigpt-train/README.md)
+- [04-ring1-kernel-surgeon/README.md](04-ring1-kernel-surgeon/README.md)
+- [05-ebpf-jev/README.md](05-ebpf-jev/README.md)
 
 ---
 
