@@ -2,6 +2,9 @@ NASM    := nasm
 LD      := ld
 OBJCOPY := objcopy
 
+# x86-64 links must be arch-explicit so they also work on AArch64 hosts
+X86_LD  := $(LD) -m elf_x86_64
+
 LDFLAGS := --gc-sections -s -z noexecstack -z noseparate-code
 BUILD   := build
 
@@ -215,10 +218,10 @@ $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(TARGET): $(P1_OBJS)
-	$(LD) $(LDFLAGS) $(P1_OBJS) -o $@
+	$(X86_LD) $(LDFLAGS) $(P1_OBJS) -o $@
 
 $(TEST): $(TEST_OBJS)
-	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
+	$(X86_LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 check: $(TARGET)
 	ls -la $(TARGET)
@@ -277,7 +280,7 @@ $(TRAIN_BUILD)/%.o: $(P3_DIR)/%.asm $(P3_DIR)/train_constants.inc $(SHARED_DIR)/
 	$(NASM) $(TRAIN_AFLAGS) $< -o $@
 
 $(TRAIN_TARGET): $(TRAIN_OBJS)
-	$(LD) $(LDFLAGS) $(TRAIN_OBJS) -o $@
+	$(X86_LD) $(LDFLAGS) $(TRAIN_OBJS) -o $@
 
 train: $(TRAIN_TARGET)
 
