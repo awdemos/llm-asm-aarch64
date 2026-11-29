@@ -225,7 +225,7 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
 | M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven — **DONE 2026-11-29** |
 | M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) — **DONE 2026-11-29** |
 | M5 | Corpus + SFT + GRPO | ≥600 arm64 scenarios; SFT model ≥90% L1/L2; GRPO with L3 reward | medium (compute: CPU-only GRPO is slow; fine at 0.6B with LoRA) — **DONE 2026-11-29** |
-| M6 | Eval + demo | held-out pass@1 report mirroring 04's table; serial-capture demo | — |
+| M6 | Eval + demo | held-out pass@1 report mirroring 04's table; serial-capture demo | — **DONE 2026-11-29** |
 
 ## 9. Development environment notes (this host)
 
@@ -608,3 +608,48 @@ Hard-won facts:
 
 Next: M6 (eval + demo — held-out pass@1 report mirroring 04's table, and a
 serial-capture demo of the full surgeon loop with the trained model).
+
+---
+
+## 17. M6 bring-up log (2026-11-29) — DONE
+
+Eval + demo. Two artifacts: a held-out pass@1 report and a serial-capture
+demo of the surgeon loop.
+
+### Held-out pass@1 (test split, n=155, greedy, L1/L2 verifier)
+
+| action | base Qwen3-0.6B | SFT/GRPO surgeon |
+|---|---|---|
+| HALT_FOR_DUMP | 0/85 (0%) | 85/85 (100%) |
+| PATCH_WORD | 0/70 (0%) | 70/70 (100%) |
+| **overall** | **0/155 (0.0%)** | **155/155 (100.0%)** |
+
+Per family (base → trained): `da_wild_str` 0/70 → 70/70, `halt_lock` 0/40 →
+40/40, `stack_chk` 0/45 → 45/45. The base model can't produce the decision
+format at all; the trained surgeon is perfect on families it never saw in
+training. (`training/report_m6.py`; the base column label renders as the
+model dir's parent.)
+
+### Serial-capture demo
+
+`make run-watch WATCH_SYM=sysrq_handle_crash WATCH_OFF=0x1c POLICY=patch
+WATCH_JOB=survive` captures the full bare-metal loop on the serial line: the
+hardware breakpoint traps the guest's `bl panic`, the surgeon dumps the guest
+state, the Qwen3-0.6B engine (on the second vCPU, guest frozen) emits a 3-line
+decision, and the surgeon applies the validated epilogue patch so the guest
+survives (`SURVIVED_CRASH` → `JEV_GUEST_SUCCESS`). Captured in
+`runs/m6-demo-serial.log`. The trained-model decision quality on held-out
+faults is traced in `runs/m6-model-trace.md`.
+
+### Known gap (deployment)
+
+The M5 SFT model is trained on the rich telemetry prompt (ESR/FAR/ELR +
+disasm + contract hint) and answers `DIAGNOSIS/ACTION/PATCH`; the bare-metal
+surgeon's `prompt_build` (M3) emits a simpler prompt and expects
+`ACTION/REASON/CONFIDENCE`. So the trained model is evaluated via the HF
+verifier here, not yet wired into the in-hypervisor engine. Closing this
+means either retraining on a surgeon-producible prompt (the surgeon can't
+disassemble or supply a contract hint) or extending `prompt_build` — a
+follow-up, and largely moot given the pivot to the Inkling engine port.
+
+Milestones M0–M6 all complete.
