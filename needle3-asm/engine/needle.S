@@ -80,7 +80,14 @@
     .equ GT_NGEN,    504
     .equ GT_TOKF,    512
     .equ GT_TCUR,    520
-    .equ GT_SIZE,    528
+    .equ GT_CPROBES, 528
+    .equ GT_CGAIN,   536
+    .equ GT_CQUERY,  544
+    .equ GT_CROWB,   552
+    .equ GT_CPROJ,   560
+    .equ GT_CBIAS,   568
+    .equ GT_CONF,    576
+    .equ GT_SIZE,    592
 
     // ---- workspace offsets (TMAX rows) ----
     .equ W_X0,      0
@@ -111,7 +118,11 @@
     .equ W_IND,     W_LOGITS + TMAX*8192*4
     .equ W_TOK,     W_IND + TMAX*6*4
     .equ W_DBG,     W_TOK + TMAX*4
-    .equ W_END,     W_DBG + 20*TMAX*3072*4
+    .equ W_CELLS,   W_DBG + 20*TMAX*3072*4
+    .equ W_SCORES,  W_CELLS + 21*TMAX*768*4
+    .equ W_R,       W_SCORES + 84*TMAX*4
+    .equ W_CONF,    W_R + 84*768*4
+    .equ W_END,     W_CONF + 64
 
     .section .bss
     .align 4
@@ -156,7 +167,7 @@ _start:
 
     // workspace
     movz    x0, #0x0000
-    movk    x0, #1280, lsl #16         // 80 MB
+    movk    x0, #2560, lsl #16         // 160 MB
     bl      alloc
     adrp    x9, wsp
     add     x9, x9, :lo12:wsp
@@ -190,6 +201,7 @@ _start:
     // ---- verify mode ----
     movz    x1, #1
     str     x1, [x9, #GT_DEBUG]
+    str     x1, [x9, #GT_CONF]
     movz    x0, #T0
     bl      forward
     // write logits [T0,8192]
@@ -220,6 +232,18 @@ _start:
     WSADD   x16, x1, W_XFIN
     mov     x1, x16
     MOVL    x2, T0*768*4
+    bl      write_file
+    // confidence head
+    movz    x0, #T0
+    bl      confidence
+    adrp    x0, path_o_conf
+    add     x0, x0, :lo12:path_o_conf
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x1, [x9]
+    WSADD   x16, x1, W_CONF
+    mov     x1, x16
+    movz    x2, #4
     bl      write_file
     b       .Lexit
 
@@ -340,6 +364,15 @@ forward:
     bl      write_file
 .Lfwd_nodbg1:
 
+    // cells[0] = x0 (confidence)
+    ldr     x9, [x21, #GT_CONF]
+    cbz     x9, .Lfwd_nocell0
+    WSADD   x0, x20, W_CELLS
+    WSADD   x1, x20, W_X0
+    movz    x2, #768
+    mul     x2, x19, x2
+    bl      fcopy
+.Lfwd_nocell0:
     // stream = broadcast lanes of x0
     WSADD   x0, x20, W_X0
     WSADD   x1, x20, W_STREAM
@@ -366,8 +399,7 @@ forward:
     // debug l0: u + block_out
     ldr     x9, [x21, #GT_DEBUG]
     cbz     x9, .Lfwd_nodbg2
-    cmp     x22, #7
-    b.ne    .Lfwd_nodbg2
+    cbnz    x22, .Lfwd_nodbg2
     adrp    x0, path_o_l0u
     add     x0, x0, :lo12:path_o_l0u
     WSADD   x1, x20, W_U
@@ -400,6 +432,18 @@ forward:
     mul     x2, x19, x2
     bl      write_file
 .Lfwd_nodbg3:
+    ldr     x9, [x21, #GT_CONF]
+    cbz     x9, .Lfwd_nocell
+    add     x9, x22, #1                // cell li+1
+    movz    x10, #768*4
+    mul     x10, x19, x10
+    mul     x10, x9, x10
+    WSADD   x1, x20, W_CELLS
+    add     x1, x1, x10
+    WSADD   x0, x20, W_STREAM
+    mov     x2, x19
+    bl      mean_lanes
+.Lfwd_nocell:
     ldr     x9, [x21, #GT_DEBUG]
     cbz     x9, .Lfwd_nodbg4
     movz    x9, #3072*4
@@ -1445,8 +1489,7 @@ mhc_pre:
     add     x14, x14, #1
     b       .Lmp_t
 .Lmp_mix:
-    cmp     x19, #7
-    b.ne    .Lmp_nodbg
+    cbnz    x19, .Lmp_nodbg
     adrp    x9, gt
     add     x9, x9, :lo12:gt
     ldr     x9, [x9, #GT_DEBUG]
@@ -1763,8 +1806,7 @@ block_full:
     mov     x0, sp
     bl      attention
     add     sp, sp, #128
-    cmp     x19, #7
-    b.ne    .Lbf_nodbg1
+    cbnz    x19, .Lbf_nodbg1
     adrp    x9, gt
     add     x9, x9, :lo12:gt
     ldr     x9, [x9, #GT_DEBUG]
@@ -1883,8 +1925,7 @@ block_full:
     mov     x0, sp
     bl      hadamard_mlp
     add     sp, sp, #160
-    cmp     x19, #7
-    b.ne    .Lbf_nodbg2
+    cbnz    x19, .Lbf_nodbg2
     adrp    x9, gt
     add     x9, x9, :lo12:gt
     ldr     x9, [x9, #GT_DEBUG]
@@ -1909,6 +1950,384 @@ block_full:
     mul     x2, x22, x2
     bl      add_inplace
     ldp     x27, x30, [sp, #64]
+    ldp     x25, x26, [sp, #48]
+    ldp     x23, x24, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #96
+    ret
+
+
+// ----------------------------------------------------------------------------
+// confidence(x0 = T): probe_pool over cells [21,T,768] + projection -> scalar
+// result stored at W_CONF (1 float)
+// ----------------------------------------------------------------------------
+confidence:
+    stp     x19, x20, [sp, #-96]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x28, [sp, #64]
+    str     x30, [sp, #80]
+    mov     x19, x0                    // T
+    adrp    x20, wsp
+    add     x20, x20, :lo12:wsp
+    ldr     x20, [x20]
+    adrp    x21, gt
+    add     x21, x21, :lo12:gt
+    movz    w9, #(INV_SQRT768 & 0xFFFF)
+    movk    w9, #((INV_SQRT768 >> 16) & 0xFFFF), lsl #16
+    fmov    s5, w9                     // 1/sqrt(768)
+
+    // ---- scores[l,k,t] = dot768(cells[t,l], probes[l,k]) * inv_sqrt768
+    mov     x22, xzr                   // l
+.Lcf_l:
+    cmp     x22, #21
+    b.ge    .Lcf_smdone
+    mov     x23, xzr                   // k
+.Lcf_k:
+    cmp     x23, #4
+    b.ge    .Lcf_lnext
+    // probes_lk = GT_CPROBES + (l*4+k)*3072
+    lsl     x9, x22, #2
+    add     x9, x9, x23
+    movz    x10, #3072
+    mul     x9, x9, x10
+    ldr     x10, [x21, #GT_CPROBES]
+    add     x10, x10, x9               // probes[l,k]
+    mov     x24, xzr                   // t
+.Lcf_t:
+    cmp     x24, x19
+    b.ge    .Lcf_tnext
+    // cells[t,l] = W_CELLS + l*(T*3072) + t*3072
+    movz    x11, #3072
+    mul     x11, x19, x11              // T*3072
+    mul     x11, x22, x11              // l*T*3072
+    movz    x12, #3072
+    mul     x12, x24, x12
+    add     x11, x11, x12
+    WSADD   x12, x20, W_CELLS
+    add     x11, x12, x11              // cells[t,l]
+    movi    v0.4s, #0
+    mov     x13, #192
+    mov     x14, x10
+.Lcf_dot:
+    ldr     q1, [x11], #16
+    ldr     q2, [x14], #16
+    fmla    v0.4s, v1.4s, v2.4s
+    subs    x13, x13, #1
+    b.ne    .Lcf_dot
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   v0.2s, v0.2s, v0.2s
+    fmul    s0, s0, s5
+    // scores[((l*4+k)*T)+t]
+    lsl     x9, x22, #2
+    add     x9, x9, x23
+    mul     x9, x9, x19
+    add     x9, x9, x24
+    WSADD   x12, x20, W_SCORES
+    str     s0, [x12, x9, lsl #2]
+    add     x24, x24, #1
+    b       .Lcf_t
+.Lcf_tnext:
+    add     x23, x23, #1
+    b       .Lcf_k
+.Lcf_lnext:
+    add     x22, x22, #1
+    b       .Lcf_l
+.Lcf_smdone:
+    // debug: dump raw scores
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x9, [x9, #GT_DEBUG]
+    cbz     x9, .Lcf_nodbg0
+    adrp    x0, path_o_craw
+    add     x0, x0, :lo12:path_o_craw
+    WSADD   x1, x20, W_SCORES
+    movz    x2, #84*4
+    mul     x2, x19, x2
+    bl      write_file
+.Lcf_nodbg0:
+    // softmax over t for all 84 rows
+    mov     x22, xzr
+.Lcf_smr:
+    cmp     x22, #84
+    b.ge    .Lcf_smdone2
+    movz    x9, #4
+    mul     x9, x22, x9
+    // row offset = x22 * T (x22 already = l*4+k)
+    mul     x9, x22, x19
+    WSADD   x0, x20, W_SCORES
+    add     x0, x0, x9, lsl #2
+    mov     x1, x0
+    mov     x2, x19
+    bl      softmax_row
+    add     x22, x22, #1
+    b       .Lcf_smr
+.Lcf_smdone2:
+
+    // ---- r[l,k,d] = sum_t scores[l,k,t] * cells[t,l,d]
+    mov     x22, xzr                   // l
+.Lcf_rl:
+    cmp     x22, #21
+    b.ge    .Lcf_rrms
+    mov     x23, xzr                   // k
+.Lcf_rk:
+    cmp     x23, #4
+    b.ge    .Lcf_rlnext
+    // r row ptr = W_R + (l*4+k)*3072
+    lsl     x9, x22, #2
+    add     x9, x9, x23
+    movz    x10, #3072
+    mul     x9, x9, x10
+    WSADD   x10, x20, W_R
+    add     x25, x10, x9               // r[l,k]
+    // zero 768 floats
+    movi    v0.4s, #0
+    mov     x9, #192
+    mov     x10, x25
+.Lcf_rz:
+    str     q0, [x10], #16
+    subs    x9, x9, #1
+    b.ne    .Lcf_rz
+    mov     x24, xzr                   // t
+.Lcf_rt:
+    cmp     x24, x19
+    b.ge    .Lcf_rtnext
+    // w = scores[((l*4+k)*T)+t]
+    lsl     x9, x22, #2
+    add     x9, x9, x23
+    mul     x9, x9, x19
+    add     x9, x9, x24
+    WSADD   x10, x20, W_SCORES
+    ldr     s16, [x10, x9, lsl #2]
+    dup     v16.4s, v16.s[0]
+    // cells[t,l]
+    movz    x11, #3072
+    mul     x11, x19, x11
+    mul     x11, x22, x11
+    movz    x12, #3072
+    mul     x12, x24, x12
+    add     x11, x11, x12
+    WSADD   x12, x20, W_CELLS
+    add     x11, x12, x11
+    mov     x10, x25
+    mov     x13, #192
+.Lcf_racc:
+    ldr     q0, [x11], #16
+    ldr     q1, [x10]
+    fmla    v1.4s, v0.4s, v16.4s
+    str     q1, [x10], #16
+    subs    x13, x13, #1
+    b.ne    .Lcf_racc
+    add     x24, x24, #1
+    b       .Lcf_rt
+.Lcf_rtnext:
+    add     x23, x23, #1
+    b       .Lcf_rk
+.Lcf_rlnext:
+    add     x22, x22, #1
+    b       .Lcf_rl
+.Lcf_rrms:
+    // rms_unit over each of the 84 r rows (in place)
+    WSADD   x0, x20, W_R
+    mov     x1, x0
+    movz    x2, #84
+    movz    x3, #768
+    bl      rmsunit
+    // r[l,k] *= gain[l,k]
+    mov     x22, xzr
+.Lcf_gl:
+    cmp     x22, #84
+    b.ge    .Lcf_u
+    ldr     x9, [x21, #GT_CGAIN]
+    ldr     s16, [x9, x22, lsl #2]
+    dup     v16.4s, v16.s[0]
+    movz    x9, #3072
+    mul     x9, x22, x9
+    WSADD   x10, x20, W_R
+    add     x10, x10, x9
+    mov     x9, #192
+.Lcf_gv:
+    ldr     q0, [x10]
+    fmul    v0.4s, v0.4s, v16.4s
+    str     q0, [x10], #16
+    subs    x9, x9, #1
+    b.ne    .Lcf_gv
+    add     x22, x22, #1
+    b       .Lcf_gl
+.Lcf_u:
+    // ---- u[q,lk] = dot768(r[lk], query[q]) * inv_sqrt768 + row_bias[q,lk]
+    // ubuf = W_RES  [4,84]
+    movz    w9, #(INV_SQRT768 & 0xFFFF)   // reload (softmax_row clobbered v5)
+    movk    w9, #((INV_SQRT768 >> 16) & 0xFFFF), lsl #16
+    fmov    s5, w9
+    mov     x22, xzr                   // q
+.Lcf_uq:
+    cmp     x22, #4
+    b.ge    .Lcf_usm
+    mov     x23, xzr                   // lk
+.Lcf_ulk:
+    cmp     x23, #84
+    b.ge    .Lcf_uqnext
+    movz    x9, #3072
+    mul     x9, x23, x9
+    WSADD   x10, x20, W_R
+    add     x10, x10, x9               // r[lk]
+    ldr     x11, [x21, #GT_CQUERY]
+    movz    x12, #3072
+    mul     x12, x22, x12
+    add     x11, x11, x12              // query[q]
+    movi    v0.4s, #0
+    mov     x13, #192
+.Lcf_udot:
+    ldr     q1, [x10], #16
+    ldr     q2, [x11], #16
+    fmla    v0.4s, v1.4s, v2.4s
+    subs    x13, x13, #1
+    b.ne    .Lcf_udot
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   v0.2s, v0.2s, v0.2s
+    fmul    s0, s0, s5
+    // + row_bias[q*84+lk]
+    ldr     x9, [x21, #GT_CROWB]
+    movz    x10, #84
+    mul     x10, x22, x10
+    add     x10, x10, x23
+    ldr     s1, [x9, x10, lsl #2]
+    fadd    s0, s0, s1
+    // store ubuf[q*84+lk]
+    WSADD   x9, x20, W_RES
+    str     s0, [x9, x10, lsl #2]
+    add     x23, x23, #1
+    b       .Lcf_ulk
+.Lcf_uqnext:
+    add     x22, x22, #1
+    b       .Lcf_uq
+.Lcf_usm:
+    // debug: dump raw u
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x9, [x9, #GT_DEBUG]
+    cbz     x9, .Lcf_nodbgu
+    adrp    x0, path_o_cu
+    add     x0, x0, :lo12:path_o_cu
+    WSADD   x1, x20, W_RES
+    movz    x2, #336*4
+    bl      write_file
+.Lcf_nodbgu:
+    // softmax per q over 84
+    mov     x22, xzr
+.Lcf_usml:
+    cmp     x22, #4
+    b.ge    .Lcf_out
+    movz    x9, #84
+    mul     x9, x22, x9
+    WSADD   x0, x20, W_RES
+    add     x0, x0, x9, lsl #2
+    mov     x1, x0
+    movz    x2, #84
+    bl      softmax_row
+    add     x22, x22, #1
+    b       .Lcf_usml
+.Lcf_out:
+    // ---- out[q,d] = sum_lk u[q,lk]*r[lk,d]  -> W_RX [4,768]
+    mov     x22, xzr                   // q
+.Lcf_oq:
+    cmp     x22, #4
+    b.ge    .Lcf_proj
+    // zero out[q]
+    movz    x9, #3072
+    mul     x9, x22, x9
+    WSADD   x10, x20, W_RX
+    add     x25, x10, x9
+    movi    v0.4s, #0
+    mov     x9, #192
+    mov     x10, x25
+.Lcf_oz:
+    str     q0, [x10], #16
+    subs    x9, x9, #1
+    b.ne    .Lcf_oz
+    mov     x23, xzr                   // lk
+.Lcf_olk:
+    cmp     x23, #84
+    b.ge    .Lcf_oqnext
+    // u[q,lk]
+    movz    x9, #84
+    mul     x9, x22, x9
+    add     x9, x9, x23
+    WSADD   x10, x20, W_RES
+    ldr     s16, [x10, x9, lsl #2]
+    dup     v16.4s, v16.s[0]
+    // r[lk]
+    movz    x9, #3072
+    mul     x9, x23, x9
+    WSADD   x10, x20, W_R
+    add     x10, x10, x9
+    mov     x11, x25
+    mov     x13, #192
+.Lcf_oacc:
+    ldr     q0, [x10], #16
+    ldr     q1, [x11]
+    fmla    v1.4s, v0.4s, v16.4s
+    str     q1, [x11], #16
+    subs    x13, x13, #1
+    b.ne    .Lcf_oacc
+    add     x23, x23, #1
+    b       .Lcf_olk
+.Lcf_oqnext:
+    add     x22, x22, #1
+    b       .Lcf_oq
+.Lcf_proj:
+    // debug: dump scores + r
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x9, [x9, #GT_DEBUG]
+    cbz     x9, .Lcf_nodbg
+    adrp    x0, path_o_cscores
+    add     x0, x0, :lo12:path_o_cscores
+    WSADD   x1, x20, W_SCORES
+    movz    x2, #84*4
+    mul     x2, x19, x2
+    bl      write_file
+    adrp    x0, path_o_cr
+    add     x0, x0, :lo12:path_o_cr
+    WSADD   x1, x20, W_R
+    MOVL    x2, 84*768*4
+    bl      write_file
+    adrp    x0, path_o_ccells
+    add     x0, x0, :lo12:path_o_ccells
+    WSADD   x1, x20, W_CELLS
+    movz    x2, #768*4
+    mul     x2, x19, x2
+    movz    x9, #21
+    mul     x2, x2, x9
+    bl      write_file
+    adrp    x0, path_o_cout
+    add     x0, x0, :lo12:path_o_cout
+    WSADD   x1, x20, W_RX
+    MOVL    x2, 3072*4
+    bl      write_file
+.Lcf_nodbg:
+    // ---- conf = dot(out[3072], proj) + bias
+    WSADD   x10, x20, W_RX
+    ldr     x11, [x21, #GT_CPROJ]
+    movi    v0.4s, #0
+    mov     x13, #768
+.Lcf_pj:
+    ldr     q1, [x10], #16
+    ldr     q2, [x11], #16
+    fmla    v0.4s, v1.4s, v2.4s
+    subs    x13, x13, #1
+    b.ne    .Lcf_pj
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   v0.2s, v0.2s, v0.2s
+    ldr     x9, [x21, #GT_CBIAS]
+    ldr     s1, [x9]
+    fadd    s0, s0, s1
+    WSADD   x9, x20, W_CONF
+    str     s0, [x9]
+    ldr     x30, [sp, #80]
+    ldp     x27, x28, [sp, #64]
     ldp     x25, x26, [sp, #48]
     ldp     x23, x24, [sp, #32]
     ldp     x21, x22, [sp, #16]
@@ -1982,6 +2401,12 @@ map_table:
     .quad path_e4taps,    12288,    GT_E0EMB+152
     .quad path_ropec,     24576,    GT_ROPEC
     .quad path_ropes,     24576,    GT_ROPES
+    .quad path_cprobes,   258048,   GT_CPROBES
+    .quad path_cgain,     336,      GT_CGAIN
+    .quad path_cquery,    12288,    GT_CQUERY
+    .quad path_crowb,     1344,     GT_CROWB
+    .quad path_cproj,     12288,    GT_CPROJ
+    .quad path_cbias,     4,        GT_CBIAS
     .quad 0, 0, 0
 
 engram_seeds:
@@ -2065,6 +2490,19 @@ path_o_l0stream: .asciz "data/eng_l0_stream.f32"
 path_o_nx:      .asciz "data/eng_nx.f32"
 path_o_hpre:    .asciz "data/eng_hpre.f32"
 path_o_streams: .asciz "data/eng_streams.f32"
+path_cprobes:   .asciz "data/conf_probes.f32"
+path_cgain:     .asciz "data/conf_gain.f32"
+path_cquery:    .asciz "data/conf_query.f32"
+path_crowb:     .asciz "data/conf_row_bias.f32"
+path_cproj:     .asciz "data/conf_proj.f32"
+path_cbias:     .asciz "data/conf_bias.f32"
+path_o_conf:    .asciz "data/eng_conf.f32"
+path_o_cscores: .asciz "data/eng_cscores.f32"
+path_o_cr:      .asciz "data/eng_cr.f32"
+path_o_ccells:  .asciz "data/eng_ccells.f32"
+path_o_craw:    .asciz "data/eng_craw.f32"
+path_o_cu:      .asciz "data/eng_cu.f32"
+path_o_cout:    .asciz "data/eng_cout.f32"
 path_o_attn1:   .asciz "data/eng_attn1.f32"
 path_o_xn1:     .asciz "data/eng_xn1.f32"
 path_o_hada1:   .asciz "data/eng_hada1.f32"
