@@ -149,15 +149,48 @@ $(OS_ARM64_ELF): $(OS_ARM64_OBJS) 02-baremetal-os/aarch64/linker.ld
 
 os-arm64: $(OS_ARM64_ELF)
 
-os-arm64-run: $(OS_ARM64_ELF)
+OS_ARM64_IMG    := $(BUILD)/asm-llm-os-aarch64.img
+
+$(OS_ARM64_IMG): $(OS_ARM64_ELF)
+	objcopy -O binary $(OS_ARM64_ELF) $@
+
+os-arm64-run: $(OS_ARM64_IMG)
 	qemu-system-aarch64 -M virt -cpu host -enable-kvm -m 2G -smp 4 \
-		-kernel $(OS_ARM64_ELF) -initrd "$(MODEL)" \
+		-kernel $(OS_ARM64_IMG) -initrd "$(MODEL)" \
 		-append '$(CMDLINE)' -nographic
 
-os-arm64-img: $(OS_ARM64_ELF)
-	objcopy -O binary $(OS_ARM64_ELF) $(BUILD)/asm-llm-os-aarch64.img
+os-arm64-img: $(OS_ARM64_IMG)
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64 arm64-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads arm64-test-model os-arm64 os-arm64-run os-arm64-img
+# --- Phase 3: Mini-GPT Trainer AArch64 (NEON, headless) ---
+TRAIN_ARM64_BUILD  := build/train-arm64
+TRAIN_ARM64_TARGET := $(BUILD)/asm-gpt-train-aarch64
+TRAIN_ARM64_AFLAGS := -I aarch64/ -I 03-minigpt-train/aarch64/
+
+$(TRAIN_ARM64_BUILD):
+	mkdir -p $@
+
+$(TRAIN_ARM64_BUILD)/%.o: 03-minigpt-train/aarch64/%.S 03-minigpt-train/aarch64/train_constants.inc aarch64/constants.inc | $(TRAIN_ARM64_BUILD)
+	$(AARCH64_AS) $(TRAIN_ARM64_AFLAGS) $< -o $@
+
+TRAIN_ARM64_OBJS := \
+	$(TRAIN_ARM64_BUILD)/main.o \
+	$(TRAIN_ARM64_BUILD)/sgemm.o \
+	$(TRAIN_ARM64_BUILD)/kernels.o \
+	$(TRAIN_ARM64_BUILD)/model.o \
+	$(ARM64_BUILD)/math.o \
+	$(ARM64_BUILD)/syscalls.o
+
+$(TRAIN_ARM64_TARGET): $(TRAIN_ARM64_OBJS)
+	$(AARCH64_LD) $^ -o $@
+
+train-arm64: $(TRAIN_ARM64_TARGET)
+
+train-arm64-check: train-arm64
+	python3 scripts/verify_train_ref.py --bin $(TRAIN_ARM64_TARGET) --data $(DATA) \
+		--layers 2 --dim 64 --heads 2 --hidden 128 --batch 4 --seq 32 --steps 10 \
+		--lr 0.001 --wd 0.1 --grad-clip 1.0 --warmup 0 --seed 42
+
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64 arm64-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads arm64-test-model os-arm64 os-arm64-run os-arm64-img train-arm64 train-arm64-check
 
 all: inference $(TEST) os train
 
