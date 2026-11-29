@@ -224,7 +224,7 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
 | M2 | Mode-B interception | synthetic guest `panic()` trapped at watched symbol; state dump on serial; PASS/HALT paths work | medium (step-over dance) — **DONE 2026-11-29** |
 | M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven — **DONE 2026-11-29** |
 | M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) — **DONE 2026-11-29** |
-| M5 | Corpus + SFT + GRPO | ≥600 arm64 scenarios; SFT model ≥90% L1/L2; GRPO with L3 reward | medium (compute: CPU-only GRPO is slow; fine at 0.6B with LoRA) |
+| M5 | Corpus + SFT + GRPO | ≥600 arm64 scenarios; SFT model ≥90% L1/L2; GRPO with L3 reward | medium (compute: CPU-only GRPO is slow; fine at 0.6B with LoRA) — **DONE 2026-11-29** |
 | M6 | Eval + demo | held-out pass@1 report mirroring 04's table; serial-capture demo | — |
 
 ## 9. Development environment notes (this host)
@@ -553,3 +553,58 @@ Hard-won facts:
 
 Next: M5 (corpus + SFT + GRPO — ≥600 arm64 scenarios, SFT model ≥90% L1/L2,
 GRPO with L3 reward).
+
+---
+
+## 16. M5 bring-up log (2026-11-29) — DONE
+
+The training pipeline: an arm64 fault corpus, a 3-tier verifier, and an
+SFT → GRPO loop that trains the surgeon's decision format. All exit criteria
+met: **725 scenarios**, **SFT 100% L1/L2 on the held-out test split**, **GRPO
+with the L3 reward**.
+
+- **Corpus** (`dataset/`): `scenarios_arm64.py` (arm64 Scenario: ESR/FAR/ELR,
+  X-regs, fixed 4-byte fault/patch, PATCH_WORD/PASS_TO_LINUX/HALT_FOR_DUMP);
+  `gen_corpus.py` emits **725 scenarios across 12 fault families** (NULL/wild
+  deref load+store, write-to-RO, BRK BUG/WARN, undefined, FP trap,
+  stack-protector, extable/lock policy) with A64 encoders verified against
+  GNU as, family-disjoint train/val/test (415/155/155), and self-contained
+  executable stubs for the patchable families.
+- **Verifier** (`verifier/`): `verifier_arm64.py` — L1 (parse the 3-line
+  output + Capstone-A64 decode + the surgeon's safe-word whitelist) and L2
+  (action legality per class); `l3_harness.S` + `l3_verifier.py` — a minimal
+  bare-metal EL1 guest (qemu -M virt) that maps RAM but leaves page 0
+  unmapped (so NULL/wild derefs really fault), runs a patched stub, and
+  reports L3 PASS/FAIL. **390/390 reference patches pass L3.**
+- **SFT** (`training/sft_qwen3.py`): LoRA (r=16, 10M params) of Qwen3-0.6B on
+  the corpus via transformers Trainer, Qwen3 chat template (matches the
+  bare-metal engine), completion-only loss. Eval (`eval_qwen3.py`):
+  **155/155 = 100% on the family-disjoint test split** — real generalization
+  (correct action + safe patch on unseen families).
+- **GRPO** (`training/grpo_qwen3.py`): trl GRPOTrainer refining the SFT model
+  with the verifier as reward — L1/L2 label-match + safe patch (+1.0), bonus
+  when the patch PASSES L3 in the guest (+1.5). Pipeline runs end-to-end;
+  the SFT model already saturates the metric (step-2 reward mean 1.5).
+
+Training runs on the GB10 (rse venv: torch+CUDA + peft/datasets/accelerate/
+trl/capstone). Prime (the Inkling appliance) is stopped during GPU training
+and restarted after — they share the unified memory.
+
+Hard-won facts:
+
+1. **transformers 5.x / trl 1.19 API drift**: `TrainingArguments` dropped
+   `warmup_ratio` (use `warmup_steps`); `GRPOConfig` has no
+   `max_prompt_length`; `apply_chat_template(tokenize=True)` returns a
+   `BatchEncoding`, not a list.
+2. **A bare-metal EL1 harness needs the UART mapped**: making page 0 invalid
+   to catch NULL derefs also unmaps the PL011 (0x09000000, same 1 GiB L1
+   block) — map it back with an L2 table or every `putc` faults after MMU-on.
+   And `TCR_EL1`/`SCTLR_EL1` field layouts differ from EL2 (don't reuse the
+   surgeon's EL2 values).
+3. **The L3 harness can't PSCI-poweroff at EL1** under qemu -M virt; it prints
+   the marker then idles, and the verifier reads the marker and kills qemu.
+4. **0.6B LoRA training is fast on the GB10** (~2 min for 3 epochs) but needs
+   the GPU free — Prime's SGLang reservation otherwise OOMs `model.cuda()`.
+
+Next: M6 (eval + demo — held-out pass@1 report mirroring 04's table, and a
+serial-capture demo of the full surgeon loop with the trained model).
