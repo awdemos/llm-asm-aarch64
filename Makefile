@@ -76,7 +76,23 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean
+# --- AArch64 NEON Port (Phase 1, native GNU-as) ---
+AARCH64_AS   ?= as
+AARCH64_LD   ?= ld
+ARM64_BUILD  := build/arm64
+ARM64_TARGET := $(BUILD)/asm-llm-aarch64
+
+$(ARM64_BUILD):
+	mkdir -p $@
+
+$(ARM64_BUILD)/%.o: aarch64/%.S aarch64/constants.inc | $(ARM64_BUILD)
+	$(AARCH64_AS) -I aarch64/ $< -o $@
+
+arm64-smoke: $(ARM64_BUILD)/smoke.o
+	$(AARCH64_LD) $< -o $(ARM64_BUILD)/smoke
+	./$(ARM64_BUILD)/smoke
+
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64-smoke
 
 all: inference $(TEST) os train
 
