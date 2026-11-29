@@ -1291,12 +1291,12 @@ d_1e6:          dq 1000000.0
 d_1e9:          dq 1000000000.0
 
 ban_line:       db "==============================================================================", 10, 0
-ban_title:      db "  asm-llm OS v2.0 | Bare-Metal Qwen3-0.6B in 100% Pure x86-64 Assembly", 10, 0
+ban_title:      db "  asm-llm-aarch64 OS v2.0 | Bare-Metal Qwen3-0.6B in 100% Pure AArch64 NEON Assembly", 10, 0
 ban_cpu:        db "  CPU   : ", 0
 ban_avx_tsc:    db " (AVX2+FMA, ", 0
 ban_mhz_nl:     db " MHz)", 10, 0
 ban_smp:        db "  SMP   : ", 0
-ban_smp_tail:   db " x86-64 cores online (APIC INIT-SIPI-SIPI, lock-free)", 10, 0
+ban_smp_tail:   db " AArch64 cores online (APIC INIT-SIPI-SIPI, lock-free)", 10, 0
 ban_ram:        db "  RAM   : ", 0
 ban_ram_mid:    db " MiB | Arena: ", 0
 ban_boot_lbl:   db " MiB | Boot: ", 0
@@ -1307,7 +1307,7 @@ ban_mod_ctx:    db ", 28L, ctx=", 0
 
 msg_prompt_lbl: db "Prompt: ", 0
 msg_repl_help:  db "Interactive Bare-Metal Chat (/clear, /think, /nothink, /bench, /halt, /help)", 10, 0
-msg_repl_prompt: db 10, "asm-llm> ", 0
+msg_repl_prompt: db 10, "asm-llm-aarch64> ", 0
 msg_chat_cleared: db "[chat] history cleared (ctx=0/", 0
 msg_ctx_full:   db "[chat] context full, resetting KV-cache", 10, 0
 msg_think_on:   db "[mode] think=1 (Qwen3 reasoning enabled)", 10, 0
@@ -1319,15 +1319,15 @@ msg_comma:      db ","
 msg_slash:      db "/", 0
 msg_ptoks:      db "PROMPT_TOKENS:", 0
 msg_gtoks:      db "GEN_TOKENS:", 0
-msg_prefill:    db "[asm-llm-os] prefill: ", 0
-msg_decode:     db "[asm-llm-os] decode : ", 0
+msg_prefill:    db "[asm-llm-aarch64] prefill: ", 0
+msg_decode:     db "[asm-llm-aarch64] decode : ", 0
 msg_in:         db " tok in ", 0
 msg_ms_open:    db " ms (", 0
 msg_tps_end:    db " tok/s)", 10, 0
 msg_tps_cores:  db " tok/s, cores=", 0
 msg_ctx_lbl:    db ") ctx=", 0
 msg_close_nl:   db ")", 10, 0
-msg_boot_ttft:  db "[asm-llm-os] boot   : ready ", 0
+msg_boot_ttft:  db "[asm-llm-aarch64] boot   : ready ", 0
 msg_ttft_mid:   db " ms | boot->1st-tok ", 0
 msg_ms_nl:      db " ms", 10, 0
 
