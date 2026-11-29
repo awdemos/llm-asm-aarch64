@@ -219,7 +219,8 @@ log_f64:
     // Replace exponent with 1023 -> m in [1.0, 2.0)
     movz    x11, #0xFFFF
     movk    x11, #0xFFFF, lsl #16
-    movk    x11, #0xFFFF, lsl #32       // 0x000FFFFFFFFFFFFF
+    movk    x11, #0xFFFF, lsl #32
+    movk    x11, #0xF, lsl #48          // 0x000FFFFFFFFFFFFF
     and     x9, x9, x11
     movz    x11, #0x3FF0, lsl #48       // 0x3FF0000000000000
     orr     x9, x9, x11
