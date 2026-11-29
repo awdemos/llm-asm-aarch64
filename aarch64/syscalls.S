@@ -277,9 +277,9 @@ write_cstr:
     mov     x20, x1             // s
     mov     x0, x1
     bl      str_len
+    mov     x2, x0              // len (save before x0 is clobbered!)
     mov     w0, w19
     mov     x1, x20
-    mov     x2, x0
     bl      sys_write_all
     ldr     x30, [sp, #16]
     ldp     x19, x20, [sp], #32
