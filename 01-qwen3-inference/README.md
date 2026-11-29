@@ -1,5 +1,7 @@
 # Phase 1: Qwen3-0.6B Inference in a 14 KB Pure x86-64 ELF
 
+> **AArch64 port (DONE):** a native GNU-as NEON port of this engine lives in [`../aarch64/`](../aarch64/) — same `.asmbin` format, CLI, and `--chat` REPL, byte-identical generated tokens vs this x86 build. Build with `make arm64`, test with `make arm64-check`. See [docs/AARCH64.md](../docs/AARCH64.md).
+
 A complete inference engine for **Qwen/Qwen3-0.6B** written in **100% pure x86-64 NASM assembly** for Linux.
 
 - **14,712 bytes** stripped static ELF executable (`FAST_Q8=1`, default) or **14,008 bytes** (`FAST_Q8=0`, legacy FP32-activation mode).

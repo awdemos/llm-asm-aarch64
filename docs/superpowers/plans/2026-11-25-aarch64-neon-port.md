@@ -1,5 +1,7 @@
 # Native AArch64 NEON Port Implementation Plan
 
+> **STATUS: COMPLETE (2026-11-28).** All three phases are ported and verified; this plan covered Phase 1, and Phases 2–3 followed the same approach. See [docs/AARCH64.md](../../AARCH64.md) for the shipped result, verification numbers, and the porting-notes distillation of everything this plan's execution uncovered.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a native static AArch64/NEON ELF of Phase 1 that runs Qwen3-0.6B without QEMU and produces bit-exact output versus the x86 `FAST_Q8=1` build.

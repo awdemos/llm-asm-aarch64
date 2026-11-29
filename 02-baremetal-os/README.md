@@ -1,5 +1,7 @@
 # Phase 2: Bare-Metal Bootable Qwen3-0.6B OS in 24 KB of Pure Assembly
 
+> **AArch64 port (DONE):** [`aarch64/`](aarch64/) boots as a raw ARM64 Image under `qemu-system-aarch64` (KVM) with a PL011 serial REPL — build with `make os-arm64-img`, boot with `make os-arm64-run`. See [aarch64/README.md](aarch64/README.md) and [docs/AARCH64.md](../docs/AARCH64.md).
+
 A standalone bootable x86-64 operating system that runs **Qwen/Qwen3-0.6B** directly on hardware or KVM with **no Linux, no Windows, no C, no Rust, and no libc**.
 
 - **24,252 bytes** stripped static Multiboot 1 kernel (`FAST_Q8=1`, default: `.text` = 17,143 B, `.rodata` = 2,772 B, `.bss` = 2.1 MiB `NOBITS`, zero dynamic dependencies), or **23,612 bytes** (`FAST_Q8=0`, legacy Q8_0xFP32).
