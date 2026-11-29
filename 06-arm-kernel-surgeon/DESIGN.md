@@ -1,0 +1,252 @@
+# 06 — ARM Kernel Surgeon: Design
+
+An ARM-native re-imagining of [04-ring1-kernel-surgeon](../04-ring1-kernel-surgeon/):
+a bare-metal **ARM EL2 hypervisor** that runs beneath an unmodified AArch64
+Linux kernel, catches fatal guest faults before `panic()`, runs an embedded
+quantized LLM across spare cores, validates a surgical **A64 machine-code
+patch**, writes it into guest memory, and resumes the guest — or safely
+delegates / halts.
+
+This is a **separate project**, not a port: SVM→EL2, NPT→Stage-2,
+LAPIC→PSCI/GICv3, `#PF/#DE/#UD`→AArch64 exception classes, x86 patch bytes→
+fixed-width A64 words. What carries over unchanged is the *idea*: the
+3-action safety policy, the verifier tiers, the SFT→GRPO training loop, and
+the repo's zero-libc discipline.
+
+Status: **DESIGN** (this document). No code yet.
+
+---
+
+## 1. Goals / non-goals
+
+**Goals**
+
+- Boot an unmodified Debian/Ubuntu arm64 Linux (`6.12+`) as a guest under a
+  Type-1 EL2 hypervisor, on `qemu-system-aarch64 -M virt,virtualization=on`
+  first, real ARM server hardware later.
+- Intercept the guest's *fatal* fault paths (the events that would oops or
+  panic), capture full guest state, and let an embedded LLM choose one of:
+  - `PATCH_WORD` — one or more aligned 4-byte A64 instructions written into
+    guest kernel text (statically validated before the write);
+  - `PASS_TO_LINUX` — resume the guest's own handler (benign fault, WARN,
+    uaccess fixups);
+  - `HALT_FOR_DUMP` — freeze safely (`lock_held`, IRQ context, unrecoverable).
+- Run the LLM (Qwen3-0.6B `.asmbin`, NEON Q8 engine — the same code that
+  ships in Phases 1–2) on worker cores while the guest is frozen, with a
+  live serial HUD.
+- Train the patcher with the same SFT→GRPO loop as 04, verified by a
+  3-tier aarch64 verifier.
+
+**Non-goals**
+
+- Nested virtualization *of* KVM (the surgeon owns EL2; the guest runs at
+  EL1 with VHE-free, non-VHE EL2 usage).
+- x86 guest support (that is project 04's job).
+- SVE/SME in the guest (trapped and emulated-off in v1).
+
+## 2. Why the x86 design does not transfer
+
+| 04 (x86) | ARM equivalent | Consequence for design |
+|---|---|---|
+| AMD SVM, VMCB, `VMRUN` | EL2 + `HCR_EL2`, `ERET` entry | New world-switch code (save/restore x0–x30, `SP_EL1`, `ELR_EL1`, `SPSR_EL1`, sysregs) |
+| NPT | Stage-2 translation (`VTTBR_EL2`, VMID) | Same isolation trick: hypervisor/model/arena unmapped from guest IPA space |
+| `INIT-SIPI-SIPI`, LAPIC | **PSCI `CPU_ON`** via EL3 firmware, GICv3 SGIs | No 16-bit trampoline; secondaries park in EL2 via PSCI and poll a doorbell |
+| `#PF` page fault | Data/Instruction Abort (EC `0x24/0x25/0x20/0x21`), `FAR_EL2`/`HPFAR_EL2`, ISS fault-status codes | Richer fault taxonomy; level-tagged translation/permission faults |
+| `#DE` divide error | **Does not exist** — `SDIV/UDIV` by zero returns 0 | Whole bug class disappears from the dataset |
+| `#UD` invalid opcode | EC `0x00` (unknown), `0x07` (FP/SIMD/SVE trap), `BRK` (EC `0x3C`) | Linux arm64 `BUG()`/`WARN()` are `brk #imm` — a *clean, decodable* signal |
+| Faults trap to hypervisor by default | EL1 faults vector to the **guest's** `VBAR_EL1` first | The core problem — see §4 |
+| Variable-length x86 patch bytes | Fixed 4-byte A64 words, always aligned | Validation is *easier*: one decode, no length games, branch range checks are trivial |
+| `CR0.WP` + PTE write bypass | Stage-1 RO does not bind EL2: write via the surgeon's stage-1/EL2 mapping with stage-2 RW | Simpler than 04 |
+
+## 3. Boot & world structure
+
+```text
+firmware (EL3, PSCI)
+   └── surgeon.img  (EL2, raw ARM64 Image, qemu -kernel / GRUB-EFI)
+         ├── worker cores 0..N-2: EL2 inference pool (PSCI CPU_ON)
+         └── BSP: ERET → guest Linux (EL1, unmodified Image + DTB)
+```
+
+- The surgeon is built like Phase 2's `boot.S`: raw Image header, DTB in
+  `x0`, 1:1 MMU at EL2, PL011 console. Boot with
+  `qemu-system-aarch64 -M virt,virtualization=on -cpu max -kernel surgeon.img`.
+- Guest payload: a stock `vmlinuz` (arm64 Image), its DTB (patched copy:
+  memory shrunk to the guest window, `nr_cpus=1` or cpu-isolation), packed
+  into the surgeon image or fetched via `-initrd`/fw_cfg.
+- World switch: guest entry state in a per-vCPU `struct vcpu` (the VMCB
+  analogue): x0–x30, `SP_EL1`, `ELR_EL1`, `SPSR_EL1`, `VBAR_EL1`,
+  `TTBR0/1_EL1`, `TCR_EL1`, `MAIR_EL1`, `ESR_EL1`, `FAR_EL1`, `CNTKCTL`,
+  FP/SIMD via `CPTR_EL2` lazy trap (like 04's XSAVE dance, but lazy).
+  Entry/exit stubs in assembly; everything else freestanding C — mirroring
+  04's `hv/` split.
+
+### Memory map (IPA = guest physical)
+
+| Region | IPA | Stage-2 perms | Purpose |
+|---|---|---|---|
+| Guest RAM | `0x40000000..` (window) | RW, X-trap on watch pages | Linux + its DTB |
+| Guest kernel text | within window | RW at EL2 view; **X-trap watchlist** (§4) | patch target |
+| Surgeon ELF + stacks | high carve-out | **unmapped** | isolation |
+| Model blob (`.asmbin`, ~614 MiB) | reserved-mem carve | **unmapped** from guest; RO at EL2 | LLM weights |
+| Inference arena (KV, scratch) | 64 MiB carve | **unmapped** | LLM runtime |
+| GIC/PL011 MMIO | platform | guest: passthrough UART? v1: UART owned by surgeon, guest gets `hvc` console | HUD vs guest console |
+
+Host-side carving uses `/memreserve/` + a doctored guest DTB; the guest's
+E820-analogue never sees the surgeon.
+
+## 4. Fault interception — the core design problem
+
+On x86/SVM every guest exception can trap to the hypervisor. On ARM,
+**EL1 exceptions vector to the guest's own `VBAR_EL1`**; there is no blanket
+"route EL1 sync aborts to EL2" bit. Two interception modes:
+
+### Mode B — panic-path interception (v1, low risk, near-zero overhead)
+
+Stage-2 **execute-trap a small watchlist of guest kernel text pages** —
+the functions a fatal fault funnels through:
+
+- `panic`, `oops_end`, `die`, `__stack_chk_fail`, `arm64_notify_die`,
+  `bug_handler`'s BRK path, `do_sea` / unrecoverable SError handling.
+
+Guest faults run entirely in the guest (fast path untouched). When a fault
+is *fatal*, Linux reaches one of the watched symbols → stage-2 instruction
+abort → `ESR_EL2.EC = 0x21` (instruction abort from EL1, `IFSC` = permission
+fault) with `FAR_EL2`/`ELR_EL2` at the watched entry. The surgeon now owns
+the machine: it snapshots guest state, reconstructs the *original* fault
+from the guest's own `pt_regs`/ESR (still intact in guest memory), runs the
+LLM, and then either:
+
+- **PATCH_WORD + resume**: write the validated A64 words over the faulting
+  site, then unwind by returning the guest to a survivable point — v1 policy:
+  rewind to the caller of the faulting frame (validated frame walk) or to a
+  per-scenario recovery label; the watched function is skipped.
+- **PASS_TO_LINUX**: single-step the watched entry (temporarily clear the
+  X-trap on that one page, arm a one-shot re-trap on the *next* exception
+  entry via the guest's own vector, resume) — the classic step-over dance;
+  benign cases (WARN, uaccess fixups) pay ~µs.
+- **HALT_FOR_DUMP**: park all cores, dump state to serial + reserved RAM.
+
+Overhead: zero until a fatal event. This catches exactly the class 04
+targets ("before Linux oops/panic can execute" — here: *at* the oops
+funnel, before it prints or panics).
+
+### Mode A — full fault mediation (v2, research)
+
+Execute-trap the guest's **entire exception vector table** (`VBAR_EL1`
+page). Every guest exception then enters the surgeon first; benign ones are
+forwarded (emulate the vector's branch, or un-trap + one-shot re-arm),
+fatal ones handled as in Mode B. Cost: every IRQ/syscall/fault pays a world
+switch — acceptable for a demo, not for production. v2 also adds
+stage-2 write-watch on kernel `.text` so *any* guest text corruption is
+caught at write time, not at fault time.
+
+### Asynchronous events
+
+`HCR_EL2.AMO=1` routes physical SError to EL2 (machine-check class);
+`HCR_EL2.IMO/FMO` route IRQ/FIQ for the vGIC. Timer: `CNTHP` for surgeon
+housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
+
+## 5. The surgeon's brain (LLM engine)
+
+- **Engine**: the Phase-2 `BARE_METAL` build of `aarch64/` (PL011 console,
+  bump allocator, NEON Q8 GEMV, thread pool over the EL2 worker cores).
+  This code already runs with zero libc on bare metal — the porting risk
+  here is *low*; it is the project's biggest reuse win.
+- **Model**: Qwen3-0.6B `.asmbin` v1. Fine-tuned (LoRA → merged, then GRPO)
+  on an **arm64 fault corpus** (§6). MiniCPM5-2B can follow once the
+  `.asmbin` exporter learns its layout.
+- **Prompt contract** (mirrors 04, tightened for A64): guest ESR/FAR/ELR,
+  decoded faulting instruction (Capstone at train time, a tiny A64 decoder
+  at run time), register dump, 8-word window around `ELR`, stack words,
+  `lock_held`/`irq_ctx` heuristics → model must emit exactly:
+
+  ```text
+  DIAGNOSIS: <one line>
+  ACTION: PATCH_WORD | PASS_TO_LINUX | HALT_FOR_DUMP
+  PATCH: <addr> <hexword>[, <hexword>...]
+  ```
+
+- **Static validation** (before any write): every word must decode as a
+  single A64 instruction; `NOP`/`RET`/`MOV`/`BRK` free; `B`/`BL`/`B.cond`/
+  `CBZ`/`TBZ` targets must stay inside the guest kernel text and 4-byte
+  aligned; no writes to watched surgeon pages; patch length ≤ faulting
+  site budget. Fixed-width encoding makes this a ~200-line checker.
+
+## 6. Dataset, training, verifier
+
+- **Corpus**: new arm64 scenario set (the x86 one in
+  `04-ring1-kernel-surgeon/dataset/` does not transfer — no `#DE`, different
+  idioms). Generator injects faults via a guest test module (LKM, like 04's
+  `crash_mod`): NULL/wild deref (data abort, translation/permission),
+  write-to-RO text (permission fault), `BRK`-based BUG/WARN, undefined
+  instruction, FP trap, stack-protector fail — each with `patchable`,
+  `pass_to_linux`, `halt_for_dump` labels. Target ≥600 scenarios, same
+  family-disjoint split discipline as 04.
+- **Verifier tiers** (same shape as 04):
+  - L1: schema + static A64 safety decode (pure Python + Capstone — runs
+    anywhere, already proven on this host);
+  - L2: safety-contract policy (action legality per scenario class);
+  - L3: single-level `qemu-system-aarch64` guest: apply patch, rerun the
+    faulting workload, require clean completion and no collateral faults.
+- **Training**: reuse 04's `training/` (SFT LoRA merge → GRPO with
+  verifier reward). The reward function and 3-tier gates port directly;
+  only the L3 runner changes qemu arch.
+
+## 7. Repository layout (planned)
+
+```text
+06-arm-kernel-surgeon/
+├── README.md / DESIGN.md          # this document
+├── hv/                            # EL2 payload (GNU-as + freestanding C)
+│   ├── boot.S                     # Image header, EL2 entry, MMU, DTB (from Phase 2 boot.S)
+│   ├── world.S                    # vCPU save/restore, ERET entry, exit dispatch
+│   ├── stage2.c                   # IPA map, watchlist traps, guest PT walk
+│   ├── psci.c / gic.c             # CPU_ON worker pool, SGIs, vGIC passthrough
+│   ├── surgeon.c                  # state capture, prompt build, 3-action policy
+│   ├── a64_decode.c               # patch validator (~200 lines)
+│   └── console.S                  # PL011 HUD
+├── engine/                        # BARE_METAL build of ../../aarch64 (Q8 NEON)
+├── guest/                         # fault-injection LKM + recovery labels
+├── dataset/                       # arm64 scenario generator + corpus
+├── verifier/                      # L1/L2/L3 (qemu-system-aarch64)
+├── training/                      # SFT + GRPO (adapted from 04)
+├── testbed/                       # docker-built guest rootfs + run scripts
+│                                  # (pattern proven by 05-ebpf-jev/testbed)
+└── Makefile
+```
+
+## 8. Milestones
+
+| # | Milestone | Exit criterion | Risk |
+|---|---|---|---|
+| M0 | EL2 hello + guest boot | unmodified Linux boots to shell under surgeon on qemu `-M virt,virtualization=on` (TCG) | low — Phase 2 `boot.S` is 80% of this |
+| M1 | Stage-2 isolation + serial HUD | guest runs with surgeon/model/arena unmapped; HUD interleaves with guest console | low |
+| M2 | Mode-B interception | synthetic guest `panic()` trapped at watched symbol; state dump on serial; PASS/HALT paths work | medium (step-over dance) |
+| M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven |
+| M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) |
+| M5 | Corpus + SFT + GRPO | ≥600 arm64 scenarios; SFT model ≥90% L1/L2; GRPO with L3 reward | medium (compute: CPU-only GRPO is slow; fine at 0.6B with LoRA) |
+| M6 | Eval + demo | held-out pass@1 report mirroring 04's table; serial-capture demo | — |
+
+## 9. Development environment notes (this host)
+
+- No `/dev/kvm` for this user and no nested EL2 under KVM anyway → develop
+  under **TCG** (`-cpu max`), which fully emulates EL2. Slow but correct;
+  the 05 testbed proved the TCG loop is workable (~20 s guest boots).
+- The 05 `testbed/build-arm64.sh` docker flow is the template for the guest
+  rootfs (stock Debian arm64 kernel = the unmodified Ring-0 target).
+- Capstone (L1 verifier) already runs on this host.
+- Real-hardware target later: any ARMv8.1+ server where firmware hands off
+  at EL2 (most Ampere/Graviton-class machines boot kernels at EL2 via
+  UEFI+TF-A with `VHE` — surgeon must then coexist with VHE or request
+  non-VHE; flagged as an open hardware question for M6+).
+
+## 10. Open questions
+
+1. Recovery-point policy after a patch: caller-frame rewind vs
+   scenario-specific labels vs `panic`-notifier-style fixup table.
+2. Guest console strategy: keep PL011 for the surgeon and give the guest a
+   `hvc0` virtio-console (cleaner HUD), or mux PL011 (simpler boot).
+3. vGIC scope: v1 can passthrough the GIC CPU interface to a single-vCPU
+   guest; multi-vCPU guests need List-register virtualization (real work).
+4. Whether Mode A's step-over cost is acceptable enough to ship as the
+   default, or stays a research flag.

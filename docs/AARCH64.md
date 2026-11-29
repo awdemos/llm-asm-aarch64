@@ -195,6 +195,8 @@ Hard-won ABI/platform rules — every one of these was a real bug:
   would be a new ARM EL2 hypervisor, not a port. On AArch64 hosts the
   training pipeline, dashboard, and the verifier's L1/L2 static tiers
   (schema + Capstone) run fine; the L3 QEMU/KVM tier needs x86 KVM.
+  The ARM-native successor is designed in
+  [06-arm-kernel-surgeon/DESIGN.md](../06-arm-kernel-surgeon/DESIGN.md).
 
 ## Known limitations
 
