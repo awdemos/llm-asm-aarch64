@@ -1,4 +1,6 @@
 runs/
 *.asmbin
 __pycache__/
-oracle.npz
+data/
+build/
+*.f32
