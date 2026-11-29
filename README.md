@@ -21,14 +21,11 @@ The x86-64 baseline is hand-written `nasm` assembly (`17,252` lines: math kernel
 
 ## Live Output & Visual Proof
 
-### Phase 2: Booting Qwen3-0.6B Directly on Bare Metal (QEMU TCG, 4 vCPUs) — x86-64 baseline capture
+### Web Chat UI — Qwen3-0.6B Served by the Pure AArch64 NEON Engine (`scripts/web_chat.py`)
 
-*Note: this VGA capture is the x86-64 baseline build (hence the AVX2/APIC CPU lines) with the rebranded banner. The completed AArch64 port boots headless over PL011 serial in `qemu-system-aarch64` — see [docs/AARCH64.md](docs/AARCH64.md) and [02-baremetal-os/aarch64/](02-baremetal-os/aarch64/).*
+![asm-llm-aarch64 web chat UI with a live response](assets/web-chat.png)
 
-
-![Bare-Metal Qwen3-0.6B OS VGA Console](assets/baremetal-vga.png)
-
-### Phase 2: Running Live on a Proxmox VE VM (0 GB Disk, Intel Xeon E5-2670 v3, 12 Cores)
+### Phase 2: Running Live on a Proxmox VE VM (0 GB Disk, Intel Xeon E5-2670 v3, 12 Cores) — x86-64 baseline
 
 ![Running on Real Proxmox VE VM (0 GB Disk, Intel Xeon KVM)](assets/proxmox-vm250-vga.png)
 
