@@ -9,3 +9,6 @@ test_attn: engine/test_attn.S engine/sys.inc engine/kernels.inc
 test_mlp: engine/test_mlp.S engine/sys.inc engine/kernels.inc
 	$(AS) engine/test_mlp.S -o build/test_mlp.o
 	$(LD) build/test_mlp.o -o build/test_mlp
+needle: engine/needle.S engine/sys.inc engine/kernels.inc
+	$(AS) engine/needle.S -o build/needle.o
+	$(LD) build/needle.o -o build/needle

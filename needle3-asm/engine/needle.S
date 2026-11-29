@@ -1,0 +1,2071 @@
+// needle3-asm — N5/N6: full Needle 3 inference engine (AArch64 NEON, fp32).
+//
+// Forward pass: embed -> engram_kv (5 sites) -> 20 mhc hyper-connection
+// layers (Block: engram inject + GQA attention + Hadamard MLP) -> mean lanes
+// -> final ZCRMSNorm -> tied-embedding logits. Greedy decode.
+//
+// Usage (from needle3-asm/):
+//   ./build/needle 0      verify: run golden prompt, dump logits+intermediates
+//   ./build/needle N      greedy-decode N tokens, write data/gen_ids.i32
+//
+// Verify against data/trace_*.f32 goldens (numpy_ref, validated vs oracle).
+
+    .include "engine/sys.inc"
+    .include "engine/kernels.inc"
+
+    // load a 32-bit constant into a register
+    .macro MOVL rd, val
+        movz \rd, #((\val) & 0xFFFF)
+        movk \rd, #(((\val) >> 16) & 0xFFFF), lsl #16
+    .endm
+    // rd = base + off (off may exceed the 12-bit add immediate range)
+    .macro WSADD rd, base, off
+        movz \rd, #((\off) & 0xFFFF)
+        movk \rd, #(((\off) >> 16) & 0xFFFF), lsl #16
+        add \rd, \base, \rd
+    .endm
+
+    // ---- constants ----
+    .equ SQRT768,     0x41ddb3d7       // sqrt(768)
+    .equ INV_SQRT768, 0x3d13cd3a       // 1/sqrt(768)
+    .equ ENGRAM_PRIME, 0x01000193
+    .equ TMAX,        256
+    .equ T0,          99               // golden prompt length
+
+    // ---- globals table (gt) offsets ----
+    .equ GT_EMB,     0
+    .equ GT_FINAL,   8
+    .equ GT_Z0,      16
+    .equ GT_POSTA,   24
+    .equ GT_PREH,    32
+    .equ GT_GATE,    40
+    .equ GT_WQ,      48
+    .equ GT_WK,      56
+    .equ GT_WV,      64
+    .equ GT_WG,      72
+    .equ GT_WO,      80
+    .equ GT_QN,      88
+    .equ GT_KN,      96
+    .equ GT_QT,      104
+    .equ GT_KT,      112
+    .equ GT_VT,      120
+    .equ GT_PHIPRE,  128
+    .equ GT_PHIPOST, 136
+    .equ GT_PHIRES,  144
+    .equ GT_BPRE,    152
+    .equ GT_BPOST,   160
+    .equ GT_BRES,    168
+    .equ GT_APRE,    176
+    .equ GT_APOST,   184
+    .equ GT_ARES,    192
+    .equ GT_H_W1A,   200
+    .equ GT_H_W1B,   208
+    .equ GT_H_W2A,   216
+    .equ GT_H_W2B,   224
+    .equ GT_H_W3A,   232
+    .equ GT_H_W3B,   240
+    .equ GT_H_D1,    248
+    .equ GT_H_D2,    256
+    .equ GT_H_D3,    264
+    .equ GT_H_D4,    272
+    .equ GT_H_B2,    280
+    .equ GT_H_CONDV, 288
+    .equ GT_H_CONDU, 296
+    .equ GT_PERM1,   304
+    .equ GT_PERM2,   312
+    .equ GT_E0EMB,   320               // 5 sites x 4 ptrs, stride 32
+    .equ GT_ROPEC,   480
+    .equ GT_ROPES,   488
+    .equ GT_DEBUG,   496
+    .equ GT_NGEN,    504
+    .equ GT_TOKF,    512
+    .equ GT_TCUR,    520
+    .equ GT_SIZE,    528
+
+    // ---- workspace offsets (TMAX rows) ----
+    .equ W_X0,      0
+    .equ W_STREAM,  W_X0 + TMAX*768*4
+    .equ W_STREAM2, W_STREAM + TMAX*3072*4
+    .equ W_NX,      W_STREAM2 + TMAX*3072*4
+    .equ W_HPRE,    W_NX + TMAX*3072*4
+    .equ W_HPOST,   W_HPRE + TMAX*4*4
+    .equ W_U,       W_HPOST + TMAX*4*4
+    .equ W_XW,      W_U + TMAX*768*4
+    .equ W_SKIP,    W_XW + TMAX*768*4
+    .equ W_XN,      W_SKIP + TMAX*768*4
+    .equ W_ATTNOUT, W_XN + TMAX*768*4
+    .equ W_Y,       W_ATTNOUT + TMAX*768*4
+    .equ W_RES,     W_Y + TMAX*768*4
+    .equ W_HRES,    W_RES + TMAX*16*4
+    .equ W_TMP16,   W_HRES + TMAX*16*4
+    .equ W_ATTNWS,  W_TMP16 + TMAX*16*4
+    .equ W_MLPWS,   W_ATTNWS + TMAX*2914*4
+    .equ W_FETCH,   W_MLPWS + TMAX*3080*4
+    .equ W_EK,      W_FETCH + TMAX*768*4
+    .equ W_EV,      W_EK + 5*TMAX*768*4
+    .equ W_RX,      W_EV + 5*TMAX*768*4
+    .equ W_RE,      W_RX + TMAX*768*4
+    .equ W_XMEAN,   W_RE + TMAX*768*4
+    .equ W_XFIN,    W_XMEAN + TMAX*768*4
+    .equ W_LOGITS,  W_XFIN + TMAX*768*4
+    .equ W_IND,     W_LOGITS + TMAX*8192*4
+    .equ W_TOK,     W_IND + TMAX*6*4
+    .equ W_DBG,     W_TOK + TMAX*4
+    .equ W_END,     W_DBG + 20*TMAX*3072*4
+
+    .section .bss
+    .align 4
+gt:     .skip GT_SIZE
+wsp:    .skip 8
+
+    .section .text
+    .global _start
+_start:
+    ldr     x19, [sp]                  // argc
+    cmp     x19, #2
+    b.lt    .Lusage
+    ldr     x0, [sp, #16]              // argv[1] = n_gen (0 = verify)
+    bl      atoi
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    str     x0, [x9, #GT_NGEN]
+
+    // map all weights from the table
+    adrp    x20, map_table
+    add     x20, x20, :lo12:map_table
+.Lmap:
+    ldr     x0, [x20]                  // path
+    cbz     x0, .Lmap_done
+    ldr     x1, [x20, #8]              // bytes
+    ldr     x21, [x20, #16]            // gt offset
+    bl      map_file
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    str     x0, [x9, x21]
+    add     x20, x20, #24
+    b       .Lmap
+.Lmap_done:
+    // map prompt ids file (T0 floats)
+    adrp    x0, path_tokens
+    add     x0, x0, :lo12:path_tokens
+    movz    x1, #T0*4
+    bl      map_file
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    str     x0, [x9, #GT_TOKF]
+
+    // workspace
+    movz    x0, #0x0000
+    movk    x0, #1280, lsl #16         // 80 MB
+    bl      alloc
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    str     x0, [x9]
+
+    // tokens: convert fp32 ids -> int32
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x10, [x9, #GT_TOKF]
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x11, [x9]
+    WSADD   x14, x11, W_TOK
+    mov     x11, x14
+    mov     x12, xzr
+.Ltok:
+    cmp     x12, #T0
+    b.ge    .Ltok_done
+    ldr     s0, [x10, x12, lsl #2]
+    fcvtzs  x13, s0
+    str     w13, [x11, x12, lsl #2]
+    add     x12, x12, #1
+    b       .Ltok
+.Ltok_done:
+
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x0, [x9, #GT_NGEN]
+    cbnz    x0, .Ldecode
+
+    // ---- verify mode ----
+    movz    x1, #1
+    str     x1, [x9, #GT_DEBUG]
+    movz    x0, #T0
+    bl      forward
+    // write logits [T0,8192]
+    adrp    x0, path_o_logits
+    add     x0, x0, :lo12:path_o_logits
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x1, [x9]
+    WSADD   x16, x1, W_LOGITS
+    mov     x1, x16
+    MOVL    x2, T0*8192*4
+    bl      write_file
+    // x_mean, x_final
+    adrp    x0, path_o_xmean
+    add     x0, x0, :lo12:path_o_xmean
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x1, [x9]
+    WSADD   x16, x1, W_XMEAN
+    mov     x1, x16
+    MOVL    x2, T0*768*4
+    bl      write_file
+    adrp    x0, path_o_xfinal
+    add     x0, x0, :lo12:path_o_xfinal
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x1, [x9]
+    WSADD   x16, x1, W_XFIN
+    mov     x1, x16
+    MOVL    x2, T0*768*4
+    bl      write_file
+    b       .Lexit
+
+    // ---- decode mode ----
+.Ldecode:
+    movz    x20, #T0                   // T
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x21, [x9, #GT_NGEN]        // remaining
+.Lgen:
+    cbz     x21, .Lgen_done
+    mov     x0, x20
+    bl      forward
+    // argmax over last logits row
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x0, [x9]
+    WSADD   x16, x0, W_LOGITS
+    mov     x0, x16
+    sub     x1, x20, #1
+    movz    x2, #8192*4
+    mul     x1, x1, x2
+    add     x0, x0, x1
+    movz    x1, #8192
+    bl      argmax
+    // tokens[T] = next; T++
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x9, [x9]
+    WSADD   x16, x9, W_TOK
+    mov     x9, x16
+    str     w0, [x9, x20, lsl #2]
+    add     x20, x20, #1
+    sub     x21, x21, #1
+    b       .Lgen
+.Lgen_done:
+    adrp    x0, path_o_gen
+    add     x0, x0, :lo12:path_o_gen
+    adrp    x9, wsp
+    add     x9, x9, :lo12:wsp
+    ldr     x1, [x9]
+    WSADD   x16, x1, W_TOK
+    mov     x1, x16
+    lsl     x2, x20, #2
+    bl      write_file
+
+.Lexit:
+    mov     x0, xzr
+    movz    x8, #SYS_exit
+    svc     #0
+
+.Lusage:
+    mov     x0, #1
+    movz    x8, #SYS_exit
+    svc     #0
+
+// ----------------------------------------------------------------------------
+// forward(x0 = T)
+// ----------------------------------------------------------------------------
+forward:
+    stp     x19, x20, [sp, #-64]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x30, [sp, #32]
+    mov     x19, x0                    // T
+    adrp    x20, wsp
+    add     x20, x20, :lo12:wsp
+    ldr     x20, [x20]                 // ws
+    adrp    x21, gt
+    add     x21, x21, :lo12:gt
+    str     x19, [x21, #GT_TCUR]
+
+    // x0 = embed(tokens) * sqrt(768)
+    WSADD   x0, x20, W_TOK
+    ldr     x1, [x21, #GT_EMB]
+    WSADD   x2, x20, W_X0
+    mov     x3, x19
+    bl      embed_gather
+
+    // engram indices + per-site k/v
+    WSADD   x0, x20, W_TOK
+    mov     x1, x19
+    WSADD   x2, x20, W_IND
+    bl      engram_indices
+    mov     x22, xzr                   // site
+.Lfwd_eng:
+    cmp     x22, #5
+    b.ge    .Lfwd_eng_done
+    mov     x0, x22
+    mov     x1, x19
+    bl      engram_site
+    add     x22, x22, #1
+    b       .Lfwd_eng
+.Lfwd_eng_done:
+    // debug: dump ek0/ev0 + indices
+    ldr     x9, [x21, #GT_DEBUG]
+    cbz     x9, .Lfwd_nodbg1
+    adrp    x0, path_o_ek0
+    add     x0, x0, :lo12:path_o_ek0
+    WSADD   x1, x20, W_EK
+    movz    x2, #768*4
+    mul     x2, x19, x2
+    movz    x9, #5
+    mul     x2, x2, x9
+    bl      write_file
+    adrp    x0, path_o_ev0
+    add     x0, x0, :lo12:path_o_ev0
+    WSADD   x1, x20, W_EV
+    movz    x2, #768*4
+    mul     x2, x19, x2
+    movz    x9, #5
+    mul     x2, x2, x9
+    bl      write_file
+    adrp    x0, path_o_ind
+    add     x0, x0, :lo12:path_o_ind
+    WSADD   x1, x20, W_IND
+    movz    x2, #6*4
+    mul     x2, x19, x2
+    bl      write_file
+.Lfwd_nodbg1:
+
+    // stream = broadcast lanes of x0
+    WSADD   x0, x20, W_X0
+    WSADD   x1, x20, W_STREAM
+    mov     x2, x19
+    bl      bcast_lanes
+    // debug: stream_init
+    ldr     x9, [x21, #GT_DEBUG]
+    cbz     x9, .Lfwd_layers
+    adrp    x0, path_o_sinit
+    add     x0, x0, :lo12:path_o_sinit
+    WSADD   x1, x20, W_STREAM
+    movz    x2, #3072*4
+    mul     x2, x19, x2
+    bl      write_file
+.Lfwd_layers:
+    mov     x22, xzr                   // li
+.Lfwd_l:
+    cmp     x22, #20
+    b.ge    .Lfwd_tail
+    mov     x0, x22
+    bl      mhc_pre
+    mov     x0, x22
+    bl      block_full
+    // debug l0: u + block_out
+    ldr     x9, [x21, #GT_DEBUG]
+    cbz     x9, .Lfwd_nodbg2
+    cmp     x22, #7
+    b.ne    .Lfwd_nodbg2
+    adrp    x0, path_o_l0u
+    add     x0, x0, :lo12:path_o_l0u
+    WSADD   x1, x20, W_U
+    movz    x2, #768*4
+    mul     x2, x19, x2
+    bl      write_file
+    adrp    x0, path_o_l0bout
+    add     x0, x0, :lo12:path_o_l0bout
+    WSADD   x1, x20, W_Y
+    movz    x2, #768*4
+    mul     x2, x19, x2
+    bl      write_file
+.Lfwd_nodbg2:
+    // y = block_out - u
+    WSADD   x0, x20, W_Y
+    WSADD   x1, x20, W_U
+    movz    x2, #768
+    mul     x2, x19, x2
+    bl      sub_inplace
+    mov     x0, x22
+    bl      mhc_post
+    // debug l0 stream
+    ldr     x9, [x21, #GT_DEBUG]
+    cbz     x9, .Lfwd_nodbg3
+    cbnz    x22, .Lfwd_nodbg3
+    adrp    x0, path_o_l0stream
+    add     x0, x0, :lo12:path_o_l0stream
+    WSADD   x1, x20, W_STREAM
+    movz    x2, #3072*4
+    mul     x2, x19, x2
+    bl      write_file
+.Lfwd_nodbg3:
+    ldr     x9, [x21, #GT_DEBUG]
+    cbz     x9, .Lfwd_nodbg4
+    movz    x9, #3072*4
+    mul     x9, x22, x9
+    mul     x9, x19, x9                // li*T*3072*4? wrong order but commutes
+    WSADD   x0, x20, W_DBG
+    add     x0, x0, x9
+    WSADD   x1, x20, W_STREAM
+    movz    x2, #3072
+    mul     x2, x19, x2
+    bl      fcopy
+.Lfwd_nodbg4:
+    add     x22, x22, #1
+    b       .Lfwd_l
+.Lfwd_tail:
+    ldr     x9, [x21, #GT_DEBUG]
+    cbz     x9, .Lfwd_tail2
+    adrp    x0, path_o_streams
+    add     x0, x0, :lo12:path_o_streams
+    WSADD   x1, x20, W_DBG
+    MOVL    x2, 20*T0*3072*4
+    bl      write_file
+.Lfwd_tail2:
+    // x_mean = mean lanes; x_final = zcrms(x_mean, final_scale)
+    WSADD   x0, x20, W_STREAM
+    WSADD   x1, x20, W_XMEAN
+    mov     x2, x19
+    bl      mean_lanes
+    WSADD   x0, x20, W_XMEAN
+    ldr     x1, [x21, #GT_FINAL]
+    WSADD   x2, x20, W_XFIN
+    mov     x3, x19
+    movz    x4, #1
+    movz    x5, #768
+    bl      headnorm
+    // logits = x_final @ emb^T  (last row only in decode mode)
+    ldr     x9, [x21, #GT_DEBUG]
+    cbnz    x9, .Lfwd_full_logits
+    sub     x6, x19, #1                // decode: only last row
+    b       .Lfwd_logits
+.Lfwd_full_logits:
+    mov     x6, xzr
+.Lfwd_logits:
+    WSADD   x0, x20, W_XFIN
+    ldr     x1, [x21, #GT_EMB]
+    WSADD   x2, x20, W_LOGITS
+    mov     x3, x19
+    movz    x4, #768
+    movz    x5, #8192
+    bl      matmul_T
+
+    ldp     x23, x30, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #64
+    ret
+
+// ----------------------------------------------------------------------------
+// embed_gather(x0=tokens(int32), x1=emb, x2=out, x3=T): out[t] = emb[tok]*sqrt(768)
+// ----------------------------------------------------------------------------
+embed_gather:
+    movz    w9, #(SQRT768 & 0xFFFF)
+    movk    w9, #((SQRT768 >> 16) & 0xFFFF), lsl #16
+    fmov    s2, w9
+    dup     v2.4s, v2.s[0]
+    mov     x9, xzr                    // t
+.Leg_t:
+    cmp     x9, x3
+    b.ge    .Leg_done
+    ldr     w10, [x0, x9, lsl #2]      // token id
+    movz    x11, #3072
+    mul     x10, x10, x11
+    add     x10, x1, x10               // emb row
+    mul     x11, x9, x11
+    add     x11, x2, x11               // out row
+    mov     x12, #192                  // 768 floats
+.Leg_cp:
+    ldr     q0, [x10], #16
+    fmul    v0.4s, v0.4s, v2.4s
+    str     q0, [x11], #16
+    subs    x12, x12, #1
+    b.ne    .Leg_cp
+    add     x9, x9, #1
+    b       .Leg_t
+.Leg_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// rmsunit(x0=in, x1=out, x2=T, x3=rowlen): out = x / rms(x) per row (rowlen%4==0)
+// ----------------------------------------------------------------------------
+rmsunit:
+    stp     x19, x20, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x30, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2                    // T
+    mov     x22, x3                    // rowlen
+    movz    w9, #(EPS_BITS & 0xFFFF)
+    movk    w9, #((EPS_BITS >> 16) & 0xFFFF), lsl #16
+    fmov    s3, w9                     // eps
+    fmov    s4, #1.0
+    mov     x9, xzr
+.Lru_t:
+    cmp     x9, x21
+    b.ge    .Lru_done
+    movi    v0.4s, #0
+    mov     x10, x19
+    mov     x11, x22
+.Lru_ss:
+    cmp     x11, #4
+    b.lt    .Lru_red
+    ldr     q1, [x10], #16
+    fmla    v0.4s, v1.4s, v1.4s
+    sub     x11, x11, #4
+    b       .Lru_ss
+.Lru_red:
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   v0.2s, v0.2s, v0.2s
+    ucvtf   s1, x22
+    fdiv    s0, s0, s1
+    fadd    s0, s0, s3
+    fsqrt   s0, s0
+    fdiv    s2, s4, s0                 // 1/rms
+    dup     v2.4s, v2.s[0]
+    mov     x10, x19
+    mov     x11, x20
+    mov     x12, x22
+.Lru_nm:
+    cmp     x12, #4
+    b.lt    .Lru_next
+    ldr     q1, [x10], #16
+    fmul    v1.4s, v1.4s, v2.4s
+    str     q1, [x11], #16
+    sub     x12, x12, #4
+    b       .Lru_nm
+.Lru_next:
+    lsl     x10, x22, #2
+    add     x19, x19, x10
+    add     x20, x20, x10
+    add     x9, x9, #1
+    b       .Lru_t
+.Lru_done:
+    ldp     x23, x30, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #48
+    ret
+
+// ----------------------------------------------------------------------------
+// lane_mix(x0=stream[T,4,768], x1=hpre[T,4], x2=u[T,768], x3=T)
+// u[t,c] = sum_n hpre[t,n] * stream[t,n,c]
+// ----------------------------------------------------------------------------
+lane_mix:
+    mov     x9, xzr                    // t
+.Llm_t:
+    cmp     x9, x3
+    b.ge    .Llm_done
+    lsl     x10, x9, #4                // t*16 bytes (4 floats)
+    add     x10, x1, x10
+    ldr     s16, [x10, #0]
+    dup     v16.4s, v16.s[0]
+    ldr     s17, [x10, #4]
+    dup     v17.4s, v17.s[0]
+    ldr     s18, [x10, #8]
+    dup     v18.4s, v18.s[0]
+    ldr     s19, [x10, #12]
+    dup     v19.4s, v19.s[0]
+    movz    x10, #12288
+    mul     x10, x9, x10
+    add     x10, x0, x10               // stream[t,0]
+    movz    x11, #3072
+    mul     x11, x9, x11
+    add     x11, x2, x11               // u[t]
+    mov     x12, xzr                   // c
+.Llm_c:
+    cmp     x12, #768
+    b.ge    .Llm_tnext
+    add     x13, x10, x12, lsl #2
+    ldr     q0, [x13]                  // lane0
+    add     x13, x13, #3072
+    ldr     q1, [x13]                  // lane1
+    add     x13, x13, #3072
+    ldr     q2, [x13]                  // lane2
+    add     x13, x13, #3072
+    ldr     q3, [x13]                  // lane3
+    fmul    v0.4s, v0.4s, v16.4s
+    fmla    v0.4s, v1.4s, v17.4s
+    fmla    v0.4s, v2.4s, v18.4s
+    fmla    v0.4s, v3.4s, v19.4s
+    add     x13, x11, x12, lsl #2
+    str     q0, [x13]
+    add     x12, x12, #4
+    b       .Llm_c
+.Llm_tnext:
+    add     x9, x9, #1
+    b       .Llm_t
+.Llm_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// mean_lanes(x0=stream[T,4,768], x1=out[T,768], x2=T)
+// ----------------------------------------------------------------------------
+mean_lanes:
+    mov     x9, xzr
+.Lml_t:
+    cmp     x9, x2
+    b.ge    .Lml_done
+    movz    x10, #12288
+    mul     x10, x9, x10
+    add     x10, x0, x10
+    movz    x11, #3072
+    mul     x11, x9, x11
+    add     x11, x1, x11
+    fmov    s4, #0.25
+    dup     v4.4s, v4.s[0]
+    mov     x12, xzr
+.Lml_c:
+    cmp     x12, #768
+    b.ge    .Lml_tnext
+    add     x13, x10, x12, lsl #2
+    ldr     q0, [x13]
+    add     x13, x13, #3072
+    ldr     q1, [x13]
+    add     x13, x13, #3072
+    ldr     q2, [x13]
+    add     x13, x13, #3072
+    ldr     q3, [x13]
+    fadd    v0.4s, v0.4s, v1.4s
+    fadd    v2.4s, v2.4s, v3.4s
+    fadd    v0.4s, v0.4s, v2.4s
+    fmul    v0.4s, v0.4s, v4.4s
+    add     x13, x11, x12, lsl #2
+    str     q0, [x13]
+    add     x12, x12, #4
+    b       .Lml_c
+.Lml_tnext:
+    add     x9, x9, #1
+    b       .Lml_t
+.Lml_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// bcast_lanes(x0=x[T,768], x1=stream[T,4,768], x2=T)
+// ----------------------------------------------------------------------------
+bcast_lanes:
+    mov     x9, xzr                    // t
+.Lbl_t:
+    cmp     x9, x2
+    b.ge    .Lbl_done
+    movz    x10, #3072
+    mul     x10, x9, x10
+    add     x10, x0, x10               // x[t]
+    movz    x11, #12288
+    mul     x11, x9, x11
+    add     x11, x1, x11               // stream[t]
+    mov     x12, #4                    // lanes
+.Lbl_lane:
+    mov     x13, x10                   // src
+    mov     x14, #192                  // 768 floats
+.Lbl_cp:
+    ldr     q0, [x13], #16
+    str     q0, [x11], #16
+    subs    x14, x14, #1
+    b.ne    .Lbl_cp
+    subs    x12, x12, #1
+    b.ne    .Lbl_lane
+    add     x9, x9, #1
+    b       .Lbl_t
+.Lbl_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// matmul_T(x0=A[T,K], x1=B[N,K], x2=C[T,N], x3=T, x4=K, x5=N, x6=t_start)
+// C[t,n] = sum_k A[t,k]*B[n,k]   K%4==0
+// ----------------------------------------------------------------------------
+matmul_T:
+    stp     x19, x20, [sp, #-64]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x30, [sp, #48]
+    mov     x19, x0                    // A
+    mov     x20, x1                    // B
+    mov     x21, x2                    // C
+    mov     x22, x3                    // T
+    mov     x23, x4                    // K
+    mov     x24, x5                    // N
+    mov     x25, x6                    // t
+.Lmt_t:
+    cmp     x25, x22
+    b.ge    .Lmt_done
+    mov     x9, xzr                    // n
+.Lmt_n:
+    cmp     x9, x24
+    b.ge    .Lmt_tnext
+    // dot K: A[t] . B[n]
+    movz    x10, #0
+    mul     x10, x25, x23
+    add     x10, x19, x10, lsl #2      // A[t]
+    mul     x11, x9, x23
+    add     x11, x20, x11, lsl #2      // B[n]
+    movi    v0.4s, #0
+    mov     x12, x23
+.Lmt_dot:
+    ldr     q1, [x10], #16
+    ldr     q2, [x11], #16
+    fmla    v0.4s, v1.4s, v2.4s
+    subs    x12, x12, #4
+    b.ne    .Lmt_dot
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   v0.2s, v0.2s, v0.2s
+    mul     x10, x25, x24
+    add     x10, x10, x9
+    str     s0, [x21, x10, lsl #2]
+    add     x9, x9, #1
+    b       .Lmt_n
+.Lmt_tnext:
+    add     x25, x25, #1
+    b       .Lmt_t
+.Lmt_done:
+    ldp     x25, x30, [sp, #48]
+    ldp     x23, x24, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #64
+    ret
+
+// ----------------------------------------------------------------------------
+// argmax(x0=ptr, x1=n) -> x0 = index of max (fp32)
+// ----------------------------------------------------------------------------
+argmax:
+    ldr     s1, [x0]
+    mov     x2, xzr                    // idx
+    mov     x3, #1
+.Lam:
+    cmp     x3, x1
+    b.ge    .Lam_done
+    ldr     s0, [x0, x3, lsl #2]
+    fcmp    s0, s1
+    b.le    .Lam_skip
+    fmov    s1, s0
+    mov     x2, x3
+.Lam_skip:
+    add     x3, x3, #1
+    b       .Lam
+.Lam_done:
+    mov     x0, x2
+    ret
+
+// ----------------------------------------------------------------------------
+// sinkhorn4(x0=in[T,16], x1=out[T,16], x2=T)
+// linear-domain Sinkhorn: K = exp(in); 20x { K /= rowsum; K /= colsum }
+// ----------------------------------------------------------------------------
+sinkhorn4:
+    stp     x19, x20, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x30, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2                    // T
+    mov     x22, xzr                   // t
+.Lsh_t:
+    cmp     x22, x21
+    b.ge    .Lsh_done
+    // K = exp(in - rowmax): per-row max subtraction avoids over/underflow
+    lsl     x9, x22, #6                // t*64 bytes
+    add     x10, x19, x9
+    add     x11, x20, x9
+    mov     x14, xzr                   // i
+.Lsh_exp:
+    cmp     x14, #4
+    b.ge    .Lsh_expdone
+    lsl     x9, x14, #4
+    add     x12, x10, x9               // l[i]
+    ldr     s0, [x12, #0]
+    ldr     s1, [x12, #4]
+    ldr     s2, [x12, #8]
+    ldr     s3, [x12, #12]
+    fmax    s0, s0, s1
+    fmax    s2, s2, s3
+    fmax    s0, s0, s2                 // rowmax
+    dup     v4.4s, v0.s[0]
+    ldr     q0, [x12]
+    fsub    v0.4s, v0.4s, v4.4s
+    bl      vexp4                      // clobbers w9
+    lsl     x9, x14, #4
+    add     x12, x11, x9
+    str     q0, [x12]
+    add     x14, x14, #1
+    b       .Lsh_exp
+.Lsh_expdone:
+    // 20 iterations
+    mov     x12, #20
+.Lsh_it:
+    // rows: K[i,:] /= sum
+    mov     x13, xzr                   // i
+.Lsh_row:
+    cmp     x13, #4
+    b.ge    .Lsh_cols
+    lsl     x9, x22, #6
+    add     x10, x20, x9
+    lsl     x9, x13, #4
+    add     x10, x10, x9               // K[i]
+    ldr     s0, [x10, #0]
+    ldr     s1, [x10, #4]
+    ldr     s2, [x10, #8]
+    ldr     s3, [x10, #12]
+    fadd    s0, s0, s1
+    fadd    s2, s2, s3
+    fadd    s0, s0, s2
+    fmov    s4, #1.0
+    fdiv    s0, s4, s0
+    ldr     q1, [x10]
+    dup     v0.4s, v0.s[0]
+    fmul    v1.4s, v1.4s, v0.4s
+    str     q1, [x10]
+    add     x13, x13, #1
+    b       .Lsh_row
+.Lsh_cols:
+    // cols: K[:,j] /= sum
+    mov     x13, xzr                   // j
+.Lsh_col:
+    cmp     x13, #4
+    b.ge    .Lsh_itnext
+    lsl     x9, x22, #6
+    add     x10, x20, x9
+    add     x10, x10, x13, lsl #2      // K[0,j]
+    ldr     s0, [x10, #0]
+    ldr     s1, [x10, #16]
+    ldr     s2, [x10, #32]
+    ldr     s3, [x10, #48]
+    fadd    s0, s0, s1
+    fadd    s2, s2, s3
+    fadd    s0, s0, s2
+    fmov    s4, #1.0
+    fdiv    s0, s4, s0                 // 1/colsum
+    ldr     s1, [x10, #0]
+    fmul    s1, s1, s0
+    str     s1, [x10, #0]
+    ldr     s1, [x10, #16]
+    fmul    s1, s1, s0
+    str     s1, [x10, #16]
+    ldr     s1, [x10, #32]
+    fmul    s1, s1, s0
+    str     s1, [x10, #32]
+    ldr     s1, [x10, #48]
+    fmul    s1, s1, s0
+    str     s1, [x10, #48]
+    add     x13, x13, #1
+    b       .Lsh_col
+.Lsh_itnext:
+    subs    x12, x12, #1
+    b.ne    .Lsh_it
+    add     x22, x22, #1
+    b       .Lsh_t
+.Lsh_done:
+    ldp     x23, x30, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #48
+    ret
+
+// ----------------------------------------------------------------------------
+// stream_update(x0=stream[T,4,768], x1=hres[T,16], x2=hpost[T,4],
+//               x3=y[T,768], x4=out[T,4,768], x5=T)
+// out[t,i,c] = sum_j hres[t,i,j]*stream[t,j,c] + hpost[t,i]*y[t,c]
+// ----------------------------------------------------------------------------
+stream_update:
+    mov     x9, xzr                    // t
+.Lsu_t:
+    cmp     x9, x5
+    b.ge    .Lsu_done
+    mov     x10, xzr                   // i
+.Lsu_i:
+    cmp     x10, #4
+    b.ge    .Lsu_tnext
+    // hres[t,i,0..3]
+    lsl     x11, x9, #6                // t*64
+    add     x11, x1, x11
+    lsl     x12, x10, #4               // i*16
+    add     x11, x11, x12
+    ldr     s16, [x11, #0]
+    dup     v16.4s, v16.s[0]
+    ldr     s17, [x11, #4]
+    dup     v17.4s, v17.s[0]
+    ldr     s18, [x11, #8]
+    dup     v18.4s, v18.s[0]
+    ldr     s19, [x11, #12]
+    dup     v19.4s, v19.s[0]
+    // hpost[t,i]
+    lsl     x11, x9, #4
+    add     x11, x2, x11
+    ldr     s20, [x11, x10, lsl #2]
+    dup     v20.4s, v20.s[0]
+    // bases
+    movz    x11, #12288
+    mul     x11, x9, x11
+    add     x11, x0, x11               // stream[t,0]
+    movz    x12, #3072
+    mul     x12, x9, x12
+    add     x12, x3, x12               // y[t]
+    movz    x13, #12288
+    mul     x13, x9, x13
+    add     x13, x4, x13               // out[t]
+    movz    x14, #3072
+    mul     x14, x10, x14
+    add     x13, x13, x14              // out[t,i]
+    mov     x14, xzr                   // c
+.Lsu_c:
+    cmp     x14, #768
+    b.ge    .Lsu_inext
+    add     x15, x11, x14, lsl #2
+    ldr     q0, [x15]                  // stream[t,0,c]
+    add     x15, x15, #3072
+    ldr     q1, [x15]
+    add     x15, x15, #3072
+    ldr     q2, [x15]
+    add     x15, x15, #3072
+    ldr     q3, [x15]
+    fmul    v0.4s, v0.4s, v16.4s
+    fmla    v0.4s, v1.4s, v17.4s
+    fmla    v0.4s, v2.4s, v18.4s
+    fmla    v0.4s, v3.4s, v19.4s
+    add     x15, x12, x14, lsl #2
+    ldr     q1, [x15]                  // y[t,c]
+    fmla    v0.4s, v1.4s, v20.4s
+    add     x15, x13, x14, lsl #2
+    str     q0, [x15]
+    add     x14, x14, #4
+    b       .Lsu_c
+.Lsu_inext:
+    add     x10, x10, #1
+    b       .Lsu_i
+.Lsu_tnext:
+    add     x9, x9, #1
+    b       .Lsu_t
+.Lsu_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// gate_axpy(x0=skip, x1=vec, x2=out, x3=nfloats, s0=a): out = skip + a*vec
+// ----------------------------------------------------------------------------
+gate_axpy:
+    dup     v2.4s, v0.s[0]             // a (s0)
+.Lga:
+    cbz     x3, .Lga_done
+    ldr     q0, [x0], #16
+    ldr     q1, [x1], #16
+    fmla    v0.4s, v1.4s, v2.4s
+    str     q0, [x2], #16
+    sub     x3, x3, #4
+    b       .Lga
+.Lga_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// add_inplace(x0, x1, x2=nfloats): x0 += x1
+// ----------------------------------------------------------------------------
+add_inplace:
+    cbz     x2, .Lai_done
+.Lai:
+    ldr     q0, [x0]
+    ldr     q1, [x1], #16
+    fadd    v0.4s, v0.4s, v1.4s
+    str     q0, [x0], #16
+    sub     x2, x2, #4
+    cbnz    x2, .Lai
+.Lai_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// sub_inplace(x0, x1, x2=nfloats): x0 -= x1
+// ----------------------------------------------------------------------------
+sub_inplace:
+    cbz     x2, .Lsi2_done
+.Lsi2:
+    ldr     q0, [x0]
+    ldr     q1, [x1], #16
+    fsub    v0.4s, v0.4s, v1.4s
+    str     q0, [x0], #16
+    sub     x2, x2, #4
+    cbnz    x2, .Lsi2
+.Lsi2_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// ssigmoid(s0) -> s0 : 1/(1+exp(-x))   clobbers v0-v3, w9
+// ----------------------------------------------------------------------------
+ssigmoid:
+    stp     x30, xzr, [sp, #-16]!
+    dup     v0.4s, v0.s[0]
+    fneg    v0.4s, v0.4s
+    bl      vexp4
+    fmov    s1, #1.0
+    fadd    s0, s0, s1
+    fdiv    s0, s1, s0
+    ldp     x30, xzr, [sp], #16
+    ret
+
+// ----------------------------------------------------------------------------
+// engram_indices(x0=tokens(int32), x1=T, x2=ind(int32[T,6]))
+// tables 0-2: order 2; tables 3-5: order 3. seed = SEED*(tbl+1), PRIME mult.
+// ----------------------------------------------------------------------------
+engram_indices:
+    adrp    x9, engram_seeds
+    add     x9, x9, :lo12:engram_seeds
+    mov     x10, xzr                   // t
+.Lei_t:
+    cmp     x10, x1
+    b.ge    .Lei_done
+    mov     x11, xzr                   // tbl
+.Lei_tbl:
+    cmp     x11, #6
+    b.ge    .Lei_tnext
+    ldr     w12, [x9, x11, lsl #2]     // seed
+    // order = tbl<3 ? 2 : 3
+    movz    x13, #2
+    cmp     x11, #3
+    b.lt    .Lei_ord
+    movz    x13, #3
+.Lei_ord:
+    mov     x14, xzr                   // j
+    mov     w15, w12                   // acc = seed
+.Lei_j:
+    cmp     x14, x13
+    b.ge    .Lei_hash
+    // tok = (t-j >= 0) ? tokens[t-j] : 0
+    sub     x16, x10, x14
+    mov     w17, wzr
+    cmp     x16, #0
+    b.lt    .Lei_zero
+    ldr     w17, [x0, x16, lsl #2]
+.Lei_zero:
+    eor     w15, w15, w17
+    movz    w16, #(ENGRAM_PRIME & 0xFFFF)
+    movk    w16, #((ENGRAM_PRIME >> 16) & 0xFFFF), lsl #16
+    mul     w15, w15, w16
+    add     x14, x14, #1
+    b       .Lei_j
+.Lei_hash:
+    lsr     w16, w15, #15
+    eor     w15, w15, w16
+    // mod 18432
+    movz    x16, #18432
+    udiv    x17, x15, x16
+    msub    w15, w17, w16, w15
+    // store ind[t*6+tbl]
+    movz    x16, #6
+    mul     x16, x10, x16
+    add     x16, x16, x11
+    str     w15, [x2, x16, lsl #2]
+    add     x11, x11, #1
+    b       .Lei_tbl
+.Lei_tnext:
+    add     x10, x10, #1
+    b       .Lei_t
+.Lei_done:
+    ret
+
+// ----------------------------------------------------------------------------
+// engram_site(x0=site s, x1=T): fetch + key/value proj + dilated conv
+// writes W_EK + s*T*768*4, W_EV + s*T*768*4
+// ----------------------------------------------------------------------------
+engram_site:
+    stp     x19, x20, [sp, #-64]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x30, [sp, #48]
+    mov     x19, x0                    // s
+    mov     x20, x1                    // T
+    adrp    x21, wsp
+    add     x21, x21, :lo12:wsp
+    ldr     x21, [x21]
+    adrp    x22, gt
+    add     x22, x22, :lo12:gt
+    // emb/key/val/taps ptrs: GT_E0EMB + s*32
+    lsl     x9, x19, #5
+    add     x10, x22, #GT_E0EMB
+    add     x10, x10, x9
+    ldr     x23, [x10]                 // emb
+    ldr     x24, [x10, #8]             // key
+    ldr     x25, [x10, #16]            // val
+    // fetch: per t, per tbl: copy 128 floats from emb[idx] (zero if t < order-1)
+    mov     x9, xzr                    // t
+.Les_t:
+    cmp     x9, x20
+    b.ge    .Les_proj
+    mov     x10, xzr                   // tbl
+.Les_tbl:
+    cmp     x10, #6
+    b.ge    .Les_tnext
+    // idx = ind[t*6+tbl]
+    movz    x11, #6
+    mul     x11, x9, x11
+    add     x11, x11, x10
+    WSADD   x12, x21, W_IND
+    ldr     w12, [x12, x11, lsl #2]    // idx (slot)
+    movz    x13, #18432
+    mul     x13, x10, x13              // tbl*18432
+    add     x12, x12, x13              // flat row = tbl*18432 + slot
+    movz    x13, #512
+    mul     x12, x12, x13
+    add     x12, x23, x12              // src row
+    // dst = fetch + (t*768 + tbl*128)*4
+    movz    x14, #768
+    mul     x14, x9, x14               // t*768
+    movz    x15, #128
+    mul     x15, x10, x15              // tbl*128
+    add     x14, x14, x15              // float offset
+    WSADD   x13, x21, W_FETCH
+    add     x13, x13, x14, lsl #2      // dst
+    // order-1 = (tbl<3)?1:2 ; zero if t < order-1
+    movz    x14, #1
+    cmp     x10, #3
+    b.lt    .Les_ord
+    movz    x14, #2
+.Les_ord:
+    cmp     x9, x14
+    b.ge    .Les_copy
+    // zero 128 floats
+    movi    v0.4s, #0
+    mov     x15, #32
+.Les_z:
+    str     q0, [x13], #16
+    subs    x15, x15, #1
+    b.ne    .Les_z
+    b       .Les_tblnext
+.Les_copy:
+    mov     x15, #32
+.Les_cp:
+    ldr     q0, [x12], #16
+    str     q0, [x13], #16
+    subs    x15, x15, #1
+    b.ne    .Les_cp
+.Les_tblnext:
+    add     x10, x10, #1
+    b       .Les_tbl
+.Les_tnext:
+    add     x9, x9, #1
+    b       .Les_t
+.Les_proj:
+    // debug: dump fetch for site 0
+    cbnz    x19, .Les_nodbg
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x9, [x9, #GT_DEBUG]
+    cbz     x9, .Les_nodbg
+    adrp    x0, path_o_fetch
+    add     x0, x0, :lo12:path_o_fetch
+    WSADD   x1, x21, W_FETCH
+    movz    x2, #768*4
+    mul     x2, x20, x2
+    bl      write_file
+.Les_nodbg:
+    // k = fetch @ key -> EK + s*T*768*4 ; v = fetch @ val -> EV + s*T*768*4
+    movz    x9, #768*4
+    mul     x9, x20, x9                // T*768*4 bytes per site slice
+    mul     x9, x19, x9
+    WSADD   x10, x21, W_EK
+    add     x10, x10, x9               // ek dst
+    WSADD   x11, x21, W_FETCH
+    mov     x0, x11
+    mov     x1, x24
+    mov     x2, x10
+    mov     x3, x20
+    movz    x4, #768
+    movz    x5, #768
+    bl      matmul
+    movz    x9, #768*4
+    mul     x9, x20, x9
+    mul     x9, x19, x9
+    WSADD   x10, x21, W_EV
+    add     x10, x10, x9               // ev dst
+    WSADD   x11, x21, W_FETCH
+    mov     x0, x11
+    mov     x1, x25
+    mov     x2, x10
+    mov     x3, x20
+    movz    x4, #768
+    movz    x5, #768
+    bl      matmul
+    // conv: v = sum_j taps[j] * shift(v, j*3)  (into fetch, copy back)
+    movz    x9, #768*4
+    mul     x9, x20, x9
+    mul     x9, x19, x9
+    WSADD   x10, x21, W_EV
+    add     x10, x10, x9               // ev src
+    lsl     x9, x19, #5
+    add     x11, x22, #GT_E0EMB
+    add     x11, x11, x9
+    ldr     x11, [x11, #24]            // taps
+    WSADD   x12, x21, W_FETCH
+    mov     x0, x10
+    mov     x1, x11
+    mov     x2, x12
+    mov     x3, x20
+    bl      conv_dil
+    movz    x9, #768*4
+    mul     x9, x20, x9
+    mul     x9, x19, x9
+    WSADD   x10, x21, W_EV
+    add     x10, x10, x9
+    WSADD   x12, x21, W_FETCH
+    mov     x0, x10
+    mov     x1, x12
+    movz    x2, #768
+    mul     x2, x20, x2
+    bl      fcopy
+    ldp     x25, x30, [sp, #48]
+    ldp     x23, x24, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #64
+    ret
+
+// ----------------------------------------------------------------------------
+// conv_dil(x0=in[T,768], x1=taps[4,768], x2=out[T,768], x3=T)
+// out[t] = sum_j taps[j] * in[t - j*3]   (zero for t-j*3 < 0)
+// ----------------------------------------------------------------------------
+conv_dil:
+    stp     x19, x20, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x30, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x22, x3                    // T
+    mov     x9, xzr                    // t
+.Lcd_t:
+    cmp     x9, x22
+    b.ge    .Lcd_done
+    mov     x10, xzr                   // c
+.Lcd_c:
+    cmp     x10, #768
+    b.ge    .Lcd_tnext
+    // acc = taps[0,c]*in[t,c]
+    add     x11, x20, x10, lsl #2
+    ldr     q0, [x11]
+    movz    x11, #3072
+    mul     x11, x9, x11
+    add     x11, x19, x11
+    add     x11, x11, x10, lsl #2
+    ldr     q1, [x11]
+    fmul    v0.4s, v0.4s, v1.4s
+    // j = 1..3
+    mov     x12, #1
+.Lcd_j:
+    cmp     x12, #4
+    b.ge    .Lcd_store
+    // t - j*3 >= 0 ?
+    movz    x13, #3
+    mul     x13, x12, x13              // j*3
+    sub     x13, x9, x13               // t - j*3
+    cmp     x13, #0
+    b.lt    .Lcd_jnext
+    // taps[j,c]
+    movz    x14, #768
+    mul     x14, x12, x14
+    add     x14, x14, x10
+    add     x14, x20, x14, lsl #2
+    ldr     q2, [x14]
+    // in[t-j*3, c]
+    movz    x14, #768
+    mul     x14, x13, x14
+    add     x14, x14, x10
+    add     x14, x19, x14, lsl #2
+    ldr     q3, [x14]
+    fmla    v0.4s, v2.4s, v3.4s
+.Lcd_jnext:
+    add     x12, x12, #1
+    b       .Lcd_j
+.Lcd_store:
+    movz    x11, #3072
+    mul     x11, x9, x11
+    add     x11, x21, x11
+    add     x11, x11, x10, lsl #2
+    str     q0, [x11]
+    add     x10, x10, #4
+    b       .Lcd_c
+.Lcd_tnext:
+    add     x9, x9, #1
+    b       .Lcd_t
+.Lcd_done:
+    ldp     x23, x30, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #48
+    ret
+
+// ----------------------------------------------------------------------------
+// engram_inject(x0=xw[T,768], x1=ek, x2=ev, x3=T)
+// alpha = sigmoid(dot(rms_unit(xw), rms_unit(ek)) / sqrt(768)); xw += alpha*ev
+// ----------------------------------------------------------------------------
+engram_inject:
+    stp     x19, x20, [sp, #-64]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x30, [sp, #48]
+    mov     x19, x0                    // xw
+    mov     x20, x1                    // ek
+    mov     x21, x2                    // ev
+    mov     x22, x3                    // T
+    adrp    x23, wsp
+    add     x23, x23, :lo12:wsp
+    ldr     x23, [x23]
+    // rx = rmsunit(xw), re = rmsunit(ek)
+    mov     x0, x19
+    WSADD   x1, x23, W_RX
+    mov     x2, x22
+    movz    x3, #768
+    bl      rmsunit
+    mov     x0, x20
+    WSADD   x1, x23, W_RE
+    mov     x2, x22
+    movz    x3, #768
+    bl      rmsunit
+    movz    w9, #(INV_SQRT768 & 0xFFFF)
+    movk    w9, #((INV_SQRT768 >> 16) & 0xFFFF), lsl #16
+    fmov    s5, w9                     // 1/sqrt(768)
+    mov     x24, xzr                   // t
+.Lei2_t:
+    cmp     x24, x22
+    b.ge    .Lei2_done
+    // dot = rx[t] . re[t]
+    movz    x9, #3072
+    mul     x9, x24, x9
+    WSADD   x10, x23, W_RX
+    add     x10, x10, x9
+    WSADD   x11, x23, W_RE
+    add     x11, x11, x9
+    movi    v0.4s, #0
+    mov     x12, #192
+.Lei2_dot:
+    ldr     q1, [x10], #16
+    ldr     q2, [x11], #16
+    fmla    v0.4s, v1.4s, v2.4s
+    subs    x12, x12, #1
+    b.ne    .Lei2_dot
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   v0.2s, v0.2s, v0.2s
+    fmul    s0, s0, s5
+    bl      ssigmoid                   // alpha in s0
+    dup     v4.4s, v0.s[0]
+    // xw[t] += alpha * ev[t]
+    movz    x9, #3072
+    mul     x9, x24, x9
+    add     x10, x19, x9
+    add     x11, x21, x9
+    mov     x12, #192
+.Lei2_ax:
+    ldr     q0, [x11], #16
+    ldr     q1, [x10]
+    fmla    v1.4s, v0.4s, v4.4s
+    str     q1, [x10], #16
+    subs    x12, x12, #1
+    b.ne    .Lei2_ax
+    add     x24, x24, #1
+    b       .Lei2_t
+.Lei2_done:
+    ldp     x25, x30, [sp, #48]
+    ldp     x23, x24, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #64
+    ret
+
+// ----------------------------------------------------------------------------
+// mhc_pre(x0=li): nx = rmsunit(stream); hpre = sigmoid(a_pre*nx@phi_pre + b');
+//                 u = lane_mix(stream, hpre)
+// ----------------------------------------------------------------------------
+mhc_pre:
+    stp     x19, x20, [sp, #-64]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x30, [sp, #32]
+    mov     x19, x0                    // li
+    adrp    x20, wsp
+    add     x20, x20, :lo12:wsp
+    ldr     x20, [x20]
+    adrp    x21, gt
+    add     x21, x21, :lo12:gt
+    // T from... forward passes T via gt? store T in gt at forward entry — see note
+    ldr     x22, [x21, #GT_TCUR]
+    // nx
+    WSADD   x0, x20, W_STREAM
+    WSADD   x1, x20, W_NX
+    mov     x2, x22
+    movz    x3, #3072
+    bl      rmsunit
+    // tmp = nx @ phi_pre[li]
+    movz    x9, #49152
+    mul     x9, x19, x9
+    ldr     x1, [x21, #GT_PHIPRE]
+    add     x1, x1, x9
+    WSADD   x0, x20, W_NX
+    WSADD   x2, x20, W_TMP16
+    mov     x3, x22
+    movz    x4, #3072
+    movz    x5, #4
+    bl      matmul
+    // b' = b_pre[li] + pre_off  (lane = li%4: +4, others -4)
+    sub     sp, sp, #16
+    ldr     x9, [x21, #GT_BPRE]
+    lsl     x10, x19, #4               // li*16 bytes
+    add     x9, x9, x10
+    and     x10, x19, #3               // lane
+    mov     x11, xzr
+.Lmp_b:
+    cmp     x11, #4
+    b.ge    .Lmp_bd
+    ldr     s0, [x9, x11, lsl #2]
+    cmp     x11, x10
+    b.eq    .Lmp_bp
+    fmov    s1, #-4.0
+    b       .Lmp_ba
+.Lmp_bp:
+    fmov    s1, #4.0
+.Lmp_ba:
+    fadd    s0, s0, s1
+    str     s0, [sp, x11, lsl #2]
+    add     x11, x11, #1
+    b       .Lmp_b
+.Lmp_bd:
+    ldr     q5, [sp]                   // b' vector
+    add     sp, sp, #16
+    // a_pre[li]
+    ldr     x9, [x21, #GT_APRE]
+    ldr     s6, [x9, x19, lsl #2]
+    dup     v6.4s, v6.s[0]
+    fmov    s7, #1.0
+    dup     v7.4s, v7.s[0]
+    // hpre[t] = sigmoid(a*tmp[t] + b')  [T,4]
+    mov     x14, xzr
+.Lmp_t:
+    cmp     x14, x22
+    b.ge    .Lmp_mix
+    lsl     x10, x14, #4
+    WSADD   x11, x20, W_TMP16
+    add     x11, x11, x10
+    ldr     q0, [x11]
+    fmul    v0.4s, v0.4s, v6.4s
+    fadd    v0.4s, v0.4s, v5.4s
+    fneg    v0.4s, v0.4s
+    bl      vexp4                      // clobbers v1-v3
+    fadd    v0.4s, v0.4s, v7.4s
+    dup     v3.4s, v7.s[0]
+    fdiv    v0.4s, v3.4s, v0.4s
+    WSADD   x11, x20, W_HPRE
+    add     x11, x11, x10
+    str     q0, [x11]
+    add     x14, x14, #1
+    b       .Lmp_t
+.Lmp_mix:
+    cmp     x19, #7
+    b.ne    .Lmp_nodbg
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x9, [x9, #GT_DEBUG]
+    cbz     x9, .Lmp_nodbg
+    adrp    x0, path_o_nx
+    add     x0, x0, :lo12:path_o_nx
+    WSADD   x1, x20, W_NX
+    movz    x2, #3072*4
+    mul     x2, x22, x2
+    bl      write_file
+    adrp    x0, path_o_hpre
+    add     x0, x0, :lo12:path_o_hpre
+    WSADD   x1, x20, W_HPRE
+    movz    x2, #4*4
+    mul     x2, x22, x2
+    bl      write_file
+.Lmp_nodbg:
+    WSADD   x0, x20, W_STREAM
+    WSADD   x1, x20, W_HPRE
+    WSADD   x2, x20, W_U
+    mov     x3, x22
+    bl      lane_mix
+    ldp     x23, x30, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #64
+    ret
+
+// ----------------------------------------------------------------------------
+// mhc_post(x0=li): hpost, hres (sinkhorn), stream update (writes W_STREAM)
+// ----------------------------------------------------------------------------
+mhc_post:
+    stp     x19, x20, [sp, #-64]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x30, [sp, #32]
+    mov     x19, x0                    // li
+    adrp    x20, wsp
+    add     x20, x20, :lo12:wsp
+    ldr     x20, [x20]
+    adrp    x21, gt
+    add     x21, x21, :lo12:gt
+    ldr     x22, [x21, #GT_TCUR]
+    // tmp = nx @ phi_post[li]
+    movz    x9, #49152
+    mul     x9, x19, x9
+    ldr     x1, [x21, #GT_PHIPOST]
+    add     x1, x1, x9
+    WSADD   x0, x20, W_NX
+    WSADD   x2, x20, W_TMP16
+    mov     x3, x22
+    movz    x4, #3072
+    movz    x5, #4
+    bl      matmul
+    // b'' = b_post[li] + post_off (lane: 0, others -4)
+    sub     sp, sp, #16
+    ldr     x9, [x21, #GT_BPOST]
+    lsl     x10, x19, #4
+    add     x9, x9, x10
+    and     x10, x19, #3
+    mov     x11, xzr
+.Lmq_b:
+    cmp     x11, #4
+    b.ge    .Lmq_bd
+    ldr     s0, [x9, x11, lsl #2]
+    cmp     x11, x10
+    b.eq    .Lmq_bp
+    fmov    s1, #-4.0
+    b       .Lmq_ba
+.Lmq_bp:
+    fmov    s1, wzr
+.Lmq_ba:
+    fadd    s0, s0, s1
+    str     s0, [sp, x11, lsl #2]
+    add     x11, x11, #1
+    b       .Lmq_b
+.Lmq_bd:
+    ldr     q5, [sp]                   // b''
+    add     sp, sp, #16
+    ldr     x9, [x21, #GT_APOST]
+    ldr     s6, [x9, x19, lsl #2]
+    dup     v6.4s, v6.s[0]
+    fmov    s7, #1.0
+    dup     v7.4s, v7.s[0]
+    // hpost[t] = 2*sigmoid(a*tmp[t] + b'')
+    mov     x14, xzr
+.Lmq_t:
+    cmp     x14, x22
+    b.ge    .Lmq_res
+    lsl     x10, x14, #4
+    WSADD   x11, x20, W_TMP16
+    add     x11, x11, x10
+    ldr     q0, [x11]
+    fmul    v0.4s, v0.4s, v6.4s
+    fadd    v0.4s, v0.4s, v5.4s
+    fneg    v0.4s, v0.4s
+    bl      vexp4
+    fadd    v0.4s, v0.4s, v7.4s
+    dup     v3.4s, v7.s[0]
+    fdiv    v0.4s, v3.4s, v0.4s
+    fmov    s3, #2.0
+    dup     v3.4s, v3.s[0]
+    fmul    v0.4s, v0.4s, v3.4s
+    WSADD   x11, x20, W_HPOST
+    add     x11, x11, x10
+    str     q0, [x11]
+    add     x14, x14, #1
+    b       .Lmq_t
+.Lmq_res:
+    // res = nx @ phi_res[li]  [T,16]
+    MOVL    x9, 196608
+    mul     x9, x19, x9
+    ldr     x1, [x21, #GT_PHIRES]
+    add     x1, x1, x9
+    WSADD   x0, x20, W_NX
+    WSADD   x2, x20, W_RES
+    mov     x3, x22
+    movz    x4, #3072
+    movz    x5, #16
+    bl      matmul
+    // reslog = a_res*res + b_res[li]  (16 per t)
+    ldr     x9, [x21, #GT_ARES]
+    ldr     s6, [x9, x19, lsl #2]
+    dup     v6.4s, v6.s[0]
+    ldr     x9, [x21, #GT_BRES]
+    lsl     x10, x19, #6               // li*64 bytes
+    add     x9, x9, x10                // b_res[li]
+    mov     x10, xzr                   // t
+.Lmq_r:
+    cmp     x10, x22
+    b.ge    .Lmq_sk
+    lsl     x11, x10, #6
+    WSADD   x12, x20, W_RES
+    add     x12, x12, x11
+    mov     x13, xzr                   // j (4 vecs)
+.Lmq_rv:
+    cmp     x13, #4
+    b.ge    .Lmq_rn
+    ldr     q0, [x12, x13, lsl #4]
+    fmul    v0.4s, v0.4s, v6.4s
+    ldr     q1, [x9, x13, lsl #4]
+    fadd    v0.4s, v0.4s, v1.4s
+    str     q0, [x12, x13, lsl #4]
+    add     x13, x13, #1
+    b       .Lmq_rv
+.Lmq_rn:
+    add     x10, x10, #1
+    b       .Lmq_r
+.Lmq_sk:
+    WSADD   x0, x20, W_RES
+    WSADD   x1, x20, W_HRES
+    mov     x2, x22
+    bl      sinkhorn4
+    // stream_update(stream, hres, hpost, y, stream2)
+    WSADD   x0, x20, W_STREAM
+    WSADD   x1, x20, W_HRES
+    WSADD   x2, x20, W_HPOST
+    WSADD   x3, x20, W_Y
+    WSADD   x4, x20, W_STREAM2
+    mov     x5, x22
+    bl      stream_update
+    // stream = stream2
+    WSADD   x0, x20, W_STREAM
+    WSADD   x1, x20, W_STREAM2
+    movz    x2, #3072
+    mul     x2, x22, x2
+    bl      fcopy
+    ldp     x23, x30, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #64
+    ret
+
+// ----------------------------------------------------------------------------
+// block_full(x0=li): engram inject + attention + hadamard with gates/residuals
+// input W_U, output W_Y
+// ----------------------------------------------------------------------------
+block_full:
+    stp     x19, x20, [sp, #-96]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x30, [sp, #64]
+    mov     x19, x0                    // li
+    adrp    x20, wsp
+    add     x20, x20, :lo12:wsp
+    ldr     x20, [x20]
+    adrp    x21, gt
+    add     x21, x21, :lo12:gt
+    ldr     x22, [x21, #GT_TCUR]       // T
+    // xw = u
+    WSADD   x0, x20, W_XW
+    WSADD   x1, x20, W_U
+    movz    x2, #768
+    mul     x2, x22, x2
+    bl      fcopy
+    // engram site?  li in {3,7,11,15,19}
+    mov     x23, #-1
+    cmp     x19, #3
+    b.eq    .Lbf_s0
+    cmp     x19, #7
+    b.eq    .Lbf_s1
+    cmp     x19, #11
+    b.eq    .Lbf_s2
+    cmp     x19, #15
+    b.eq    .Lbf_s3
+    cmp     x19, #19
+    b.eq    .Lbf_s4
+    b       .Lbf_nosite
+.Lbf_s0:
+    mov     x23, #0
+    b       .Lbf_site
+.Lbf_s1:
+    mov     x23, #1
+    b       .Lbf_site
+.Lbf_s2:
+    mov     x23, #2
+    b       .Lbf_site
+.Lbf_s3:
+    mov     x23, #3
+    b       .Lbf_site
+.Lbf_s4:
+    mov     x23, #4
+.Lbf_site:
+    // engram_inject(xw, EK + site*T*768*4, EV + ..., T)
+    movz    x9, #768*4
+    mul     x9, x22, x9
+    mul     x9, x23, x9
+    WSADD   x0, x20, W_XW
+    WSADD   x1, x20, W_EK
+    add     x1, x1, x9
+    WSADD   x2, x20, W_EV
+    add     x2, x2, x9
+    mov     x3, x22
+    bl      engram_inject
+.Lbf_nosite:
+    // skip = xw
+    WSADD   x0, x20, W_SKIP
+    WSADD   x1, x20, W_XW
+    movz    x2, #768
+    mul     x2, x22, x2
+    bl      fcopy
+    // xn = zcrms(xw, z0[li])
+    movz    x9, #3072
+    mul     x9, x19, x9
+    ldr     x1, [x21, #GT_Z0]
+    add     x1, x1, x9
+    WSADD   x0, x20, W_XW
+    WSADD   x2, x20, W_XN
+    mov     x3, x22
+    movz    x4, #1
+    movz    x5, #768
+    bl      headnorm
+    // attention param block
+    sub     sp, sp, #128
+    WSADD   x9, x20, W_XN
+    str     x9, [sp, #PB_X]
+    movz    x9, #0x0000
+    movk    x9, #27, lsl #16           // 1769472
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_WQ]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_WQ]
+    movz    x9, #0x8000
+    movk    x9, #4, lsl #16            // 294912
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_WK]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_WK]
+    movz    x9, #0x0000
+    movk    x9, #6, lsl #16            // 393216
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_WV]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_WV]
+    movz    x9, #0x0000
+    movk    x9, #36, lsl #16           // 2359296
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_WG]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_WG]
+    ldr     x10, [x21, #GT_WO]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_WO]
+    movz    x9, #192
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_QN]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_QN]
+    ldr     x10, [x21, #GT_KN]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_KN]
+    movz    x9, #6912
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_QT]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_QT]
+    movz    x9, #1152
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_KT]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_KT]
+    movz    x9, #1536
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_VT]
+    add     x10, x10, x9
+    str     x10, [sp, #PB_VT]
+    ldr     x10, [x21, #GT_ROPEC]
+    str     x10, [sp, #PB_COS]
+    ldr     x10, [x21, #GT_ROPES]
+    str     x10, [sp, #PB_SIN]
+    str     x22, [sp, #PB_T]
+    WSADD   x10, x20, W_ATTNOUT
+    str     x10, [sp, #PB_OUT]
+    WSADD   x10, x20, W_ATTNWS
+    str     x10, [sp, #PB_WS]
+    mov     x0, sp
+    bl      attention
+    add     sp, sp, #128
+    cmp     x19, #7
+    b.ne    .Lbf_nodbg1
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x9, [x9, #GT_DEBUG]
+    cbz     x9, .Lbf_nodbg1
+    adrp    x0, path_o_attn1
+    add     x0, x0, :lo12:path_o_attn1
+    WSADD   x1, x20, W_ATTNOUT
+    movz    x2, #768*4
+    mul     x2, x22, x2
+    bl      write_file
+    WSADD   x0, x20, W_XN
+    adrp    x9, path_o_xn1
+    add     x9, x9, :lo12:path_o_xn1
+    mov     x1, x0
+    mov     x0, x9
+    movz    x2, #768*4
+    mul     x2, x22, x2
+    bl      write_file
+.Lbf_nodbg1:
+    // xn = zcrms(attn_out, post_attn[li])
+    movz    x9, #3072
+    mul     x9, x19, x9
+    ldr     x1, [x21, #GT_POSTA]
+    add     x1, x1, x9
+    WSADD   x0, x20, W_ATTNOUT
+    WSADD   x2, x20, W_XN
+    mov     x3, x22
+    movz    x4, #1
+    movz    x5, #768
+    bl      headnorm
+    // gate = sigmoid(attn_gate[li]); xw = skip + gate*xn
+    ldr     x9, [x21, #GT_GATE]
+    ldr     s0, [x9, x19, lsl #2]
+    bl      ssigmoid
+    WSADD   x0, x20, W_SKIP
+    WSADD   x1, x20, W_XN
+    WSADD   x2, x20, W_XW
+    movz    x3, #768
+    mul     x3, x22, x3
+    bl      gate_axpy
+    // skip = xw
+    WSADD   x0, x20, W_SKIP
+    WSADD   x1, x20, W_XW
+    movz    x2, #768
+    mul     x2, x22, x2
+    bl      fcopy
+    // xn = zcrms(xw, pre_hada[li])
+    movz    x9, #3072
+    mul     x9, x19, x9
+    ldr     x1, [x21, #GT_PREH]
+    add     x1, x1, x9
+    WSADD   x0, x20, W_XW
+    WSADD   x2, x20, W_XN
+    mov     x3, x22
+    movz    x4, #1
+    movz    x5, #768
+    bl      headnorm
+    // hadamard param block
+    sub     sp, sp, #160
+    WSADD   x9, x20, W_XN
+    str     x9, [sp, #MPB_X]
+    movz    x9, #24576                 // 768*8*4 per layer
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_H_CONDV]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_CONDV]
+    movz    x9, #32768                 // 8*1024*4 per layer
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_H_CONDU]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_CONDU]
+    movz    x9, #4096
+    mul     x9, x19, x9
+    ldr     x10, [x21, #GT_H_D1]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_D1]
+    ldr     x10, [x21, #GT_H_D2]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_D2]
+    ldr     x10, [x21, #GT_H_D3]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_D3]
+    ldr     x10, [x21, #GT_H_D4]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_D4]
+    ldr     x10, [x21, #GT_H_B2]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_B2]
+    ldr     x10, [x21, #GT_H_W1A]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_W1A]
+    ldr     x10, [x21, #GT_H_W1B]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_W1B]
+    ldr     x10, [x21, #GT_H_W2A]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_W2A]
+    ldr     x10, [x21, #GT_H_W2B]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_W2B]
+    ldr     x10, [x21, #GT_H_W3A]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_W3A]
+    ldr     x10, [x21, #GT_H_W3B]
+    add     x10, x10, x9
+    str     x10, [sp, #MPB_W3B]
+    ldr     x10, [x21, #GT_PERM1]
+    str     x10, [sp, #MPB_P1]
+    ldr     x10, [x21, #GT_PERM2]
+    str     x10, [sp, #MPB_P2]
+    str     x22, [sp, #MPB_T]
+    WSADD   x10, x20, W_Y
+    str     x10, [sp, #MPB_OUT]
+    WSADD   x10, x20, W_MLPWS
+    str     x10, [sp, #MPB_WS]
+    mov     x0, sp
+    bl      hadamard_mlp
+    add     sp, sp, #160
+    cmp     x19, #7
+    b.ne    .Lbf_nodbg2
+    adrp    x9, gt
+    add     x9, x9, :lo12:gt
+    ldr     x9, [x9, #GT_DEBUG]
+    cbz     x9, .Lbf_nodbg2
+    adrp    x0, path_o_hada1
+    add     x0, x0, :lo12:path_o_hada1
+    WSADD   x1, x20, W_Y
+    movz    x2, #768*4
+    mul     x2, x22, x2
+    bl      write_file
+    adrp    x0, path_o_skip1
+    add     x0, x0, :lo12:path_o_skip1
+    WSADD   x1, x20, W_SKIP
+    movz    x2, #768*4
+    mul     x2, x22, x2
+    bl      write_file
+.Lbf_nodbg2:
+    // block out = skip + hada
+    WSADD   x0, x20, W_Y
+    WSADD   x1, x20, W_SKIP
+    movz    x2, #768
+    mul     x2, x22, x2
+    bl      add_inplace
+    ldp     x27, x30, [sp, #64]
+    ldp     x25, x26, [sp, #48]
+    ldp     x23, x24, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x19, x20, [sp], #96
+    ret
+
+// ----------------------------------------------------------------------------
+    .section .rodata
+    .align 3
+// map table: (path, bytes, gt offset) triples, null-terminated
+map_table:
+    .quad path_embedding, 25165824, GT_EMB
+    .quad path_final,     3072,     GT_FINAL
+    .quad path_z0,        61440,    GT_Z0
+    .quad path_posta,     61440,    GT_POSTA
+    .quad path_preh,      61440,    GT_PREH
+    .quad path_gate,      80,       GT_GATE
+    .quad path_wq,        35389440, GT_WQ
+    .quad path_wk,        5898240,  GT_WK
+    .quad path_wv,        7864320,  GT_WV
+    .quad path_wg,        47185920, GT_WG
+    .quad path_wo,        47185920, GT_WO
+    .quad path_qn,        3840,     GT_QN
+    .quad path_kn,        3840,     GT_KN
+    .quad path_qt,        138240,   GT_QT
+    .quad path_kt,        23040,    GT_KT
+    .quad path_vt,        30720,    GT_VT
+    .quad path_phipre,    983040,   GT_PHIPRE
+    .quad path_phipost,   983040,   GT_PHIPOST
+    .quad path_phires,    3932160,  GT_PHIRES
+    .quad path_bpre,      320,      GT_BPRE
+    .quad path_bpost,     320,      GT_BPOST
+    .quad path_bres,      1280,     GT_BRES
+    .quad path_apre,      80,       GT_APRE
+    .quad path_apost,     80,       GT_APOST
+    .quad path_ares,      80,       GT_ARES
+    .quad path_hw1a,      81920,    GT_H_W1A
+    .quad path_hw1b,      81920,    GT_H_W1B
+    .quad path_hw2a,      81920,    GT_H_W2A
+    .quad path_hw2b,      81920,    GT_H_W2B
+    .quad path_hw3a,      81920,    GT_H_W3A
+    .quad path_hw3b,      81920,    GT_H_W3B
+    .quad path_hd1,       81920,    GT_H_D1
+    .quad path_hd2,       81920,    GT_H_D2
+    .quad path_hd3,       81920,    GT_H_D3
+    .quad path_hd4,       81920,    GT_H_D4
+    .quad path_hb2,       81920,    GT_H_B2
+    .quad path_hcondv,    491520,   GT_H_CONDV
+    .quad path_hcondu,    655360,   GT_H_CONDU
+    .quad path_perm1,     4096,     GT_PERM1
+    .quad path_perm2,     4096,     GT_PERM2
+    .quad path_e0emb,     56623104, GT_E0EMB
+    .quad path_e0key,     2359296,  GT_E0EMB+8
+    .quad path_e0val,     2359296,  GT_E0EMB+16
+    .quad path_e0taps,    12288,    GT_E0EMB+24
+    .quad path_e1emb,     56623104, GT_E0EMB+32
+    .quad path_e1key,     2359296,  GT_E0EMB+40
+    .quad path_e1val,     2359296,  GT_E0EMB+48
+    .quad path_e1taps,    12288,    GT_E0EMB+56
+    .quad path_e2emb,     56623104, GT_E0EMB+64
+    .quad path_e2key,     2359296,  GT_E0EMB+72
+    .quad path_e2val,     2359296,  GT_E0EMB+80
+    .quad path_e2taps,    12288,    GT_E0EMB+88
+    .quad path_e3emb,     56623104, GT_E0EMB+96
+    .quad path_e3key,     2359296,  GT_E0EMB+104
+    .quad path_e3val,     2359296,  GT_E0EMB+112
+    .quad path_e3taps,    12288,    GT_E0EMB+120
+    .quad path_e4emb,     56623104, GT_E0EMB+128
+    .quad path_e4key,     2359296,  GT_E0EMB+136
+    .quad path_e4val,     2359296,  GT_E0EMB+144
+    .quad path_e4taps,    12288,    GT_E0EMB+152
+    .quad path_ropec,     24576,    GT_ROPEC
+    .quad path_ropes,     24576,    GT_ROPES
+    .quad 0, 0, 0
+
+engram_seeds:
+    .word 0x9e3779b9, 0x3c6ef372, 0xdaa66d2b, 0x78dde6e4, 0x1715609d, 0xb54cda56
+
+path_embedding: .asciz "data/embedding.f32"
+path_final:     .asciz "data/final_scale.f32"
+path_z0:        .asciz "data/z0_scale.f32"
+path_posta:     .asciz "data/post_attn_scale.f32"
+path_preh:      .asciz "data/pre_hada_scale.f32"
+path_gate:      .asciz "data/attn_gate.f32"
+path_wq:        .asciz "data/wq_all.f32"
+path_wk:        .asciz "data/wk_all.f32"
+path_wv:        .asciz "data/wv_all.f32"
+path_wg:        .asciz "data/wg_all.f32"
+path_wo:        .asciz "data/wo_all.f32"
+path_qn:        .asciz "data/qn_all.f32"
+path_kn:        .asciz "data/kn_all.f32"
+path_qt:        .asciz "data/qt_all.f32"
+path_kt:        .asciz "data/kt_all.f32"
+path_vt:        .asciz "data/vt_all.f32"
+path_phipre:    .asciz "data/phi_pre.f32"
+path_phipost:   .asciz "data/phi_post.f32"
+path_phires:    .asciz "data/phi_res.f32"
+path_bpre:      .asciz "data/b_pre.f32"
+path_bpost:     .asciz "data/b_post.f32"
+path_bres:      .asciz "data/b_res.f32"
+path_apre:      .asciz "data/a_pre.f32"
+path_apost:     .asciz "data/a_post.f32"
+path_ares:      .asciz "data/a_res.f32"
+path_hw1a:      .asciz "data/hada_w1a.f32"
+path_hw1b:      .asciz "data/hada_w1b.f32"
+path_hw2a:      .asciz "data/hada_w2a.f32"
+path_hw2b:      .asciz "data/hada_w2b.f32"
+path_hw3a:      .asciz "data/hada_w3a.f32"
+path_hw3b:      .asciz "data/hada_w3b.f32"
+path_hd1:       .asciz "data/hada_d1.f32"
+path_hd2:       .asciz "data/hada_d2.f32"
+path_hd3:       .asciz "data/hada_d3.f32"
+path_hd4:       .asciz "data/hada_d4.f32"
+path_hb2:       .asciz "data/hada_b2.f32"
+path_hcondv:    .asciz "data/hada_cond_v.f32"
+path_hcondu:    .asciz "data/hada_cond_u.f32"
+path_perm1:     .asciz "data/perm1.f32"
+path_perm2:     .asciz "data/perm2.f32"
+path_e0emb:     .asciz "data/eng0_emb.f32"
+path_e0key:     .asciz "data/eng0_key.f32"
+path_e0val:     .asciz "data/eng0_val.f32"
+path_e0taps:    .asciz "data/eng0_taps.f32"
+path_e1emb:     .asciz "data/eng1_emb.f32"
+path_e1key:     .asciz "data/eng1_key.f32"
+path_e1val:     .asciz "data/eng1_val.f32"
+path_e1taps:    .asciz "data/eng1_taps.f32"
+path_e2emb:     .asciz "data/eng2_emb.f32"
+path_e2key:     .asciz "data/eng2_key.f32"
+path_e2val:     .asciz "data/eng2_val.f32"
+path_e2taps:    .asciz "data/eng2_taps.f32"
+path_e3emb:     .asciz "data/eng3_emb.f32"
+path_e3key:     .asciz "data/eng3_key.f32"
+path_e3val:     .asciz "data/eng3_val.f32"
+path_e3taps:    .asciz "data/eng3_taps.f32"
+path_e4emb:     .asciz "data/eng4_emb.f32"
+path_e4key:     .asciz "data/eng4_key.f32"
+path_e4val:     .asciz "data/eng4_val.f32"
+path_e4taps:    .asciz "data/eng4_taps.f32"
+path_ropec:     .asciz "data/rope_cos_full.f32"
+path_ropes:     .asciz "data/rope_sin_full.f32"
+path_tokens:    .asciz "data/trace_prompt_ids.f32"
+path_o_logits:  .asciz "data/eng_logits.f32"
+path_o_xmean:   .asciz "data/eng_xmean.f32"
+path_o_xfinal:  .asciz "data/eng_xfinal.f32"
+path_o_gen:     .asciz "data/gen_ids.i32"
+path_o_ek0:     .asciz "data/eng_ek0.f32"
+path_o_ev0:     .asciz "data/eng_ev0.f32"
+path_o_ind:     .asciz "data/eng_indices.i32"
+path_o_fetch:   .asciz "data/eng_fetch0.f32"
+path_o_sinit:   .asciz "data/eng_stream_init.f32"
+path_o_l0u:     .asciz "data/eng_l0_u.f32"
+path_o_l0bout:  .asciz "data/eng_l0_block_out.f32"
+path_o_l0stream: .asciz "data/eng_l0_stream.f32"
+path_o_nx:      .asciz "data/eng_nx.f32"
+path_o_hpre:    .asciz "data/eng_hpre.f32"
+path_o_streams: .asciz "data/eng_streams.f32"
+path_o_attn1:   .asciz "data/eng_attn1.f32"
+path_o_xn1:     .asciz "data/eng_xn1.f32"
+path_o_hada1:   .asciz "data/eng_hada1.f32"
+path_o_skip1:   .asciz "data/eng_skip1.f32"
