@@ -83,6 +83,14 @@ def main():
     # sanity: trace logits argmax matches oracle
     assert int(np.argmax(logits[-1])) == int(np.argmax(oracle["first_logits"]))
 
+    for k in ("probes", "gain", "query", "row_bias"):
+        dump(f"conf_{k}", g(f"confidence_head/{k}"))
+    dump("conf_proj", g("confidence_head/proj/kernel"))
+    dump("conf_bias", g("confidence_head/proj/bias"))
+    conf = ref.forward_confidence(prompt_ids)
+    dump("trace_conf", np.array([conf], dtype=np.float32))
+    print(f"  confidence golden: {conf:.6f}")
+
     sj = os.path.join(DATA, "shapes.json")
     all_shapes = json.load(open(sj)) if os.path.exists(sj) else {}
     all_shapes.update(shapes)

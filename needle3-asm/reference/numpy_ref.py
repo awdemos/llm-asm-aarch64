@@ -271,6 +271,27 @@ class NumpyNeedle:
         return logits
 
 
+    # ---- confidence head ----
+    def forward_confidence(self, tokens):
+        _, hiddens, _ = self.forward(tokens, collect=True)
+        cells = np.stack(hiddens, axis=1)                      # [T,21,768]
+        g = lambda k: self.f.get_tensor("confidence_head/" + k).astype(np.float32)
+        probes, gain, query, row_bias = g("probes"), g("gain"), g("query"), g("row_bias")
+        proj, bias = g("proj/kernel"), g("proj/bias")
+        scores = np.einsum("tld,lkd->lkt", cells, probes) / math.sqrt(D_MODEL)
+        s = scores - scores.max(-1, keepdims=True)
+        e = np.exp(s)
+        p = e / e.sum(-1, keepdims=True)
+        r = np.einsum("lkt,tld->lkd", p, cells)
+        r = rms_unit(r) * gain[:, :, None]
+        u = np.einsum("lkd,qd->qlk", r, query) / math.sqrt(D_MODEL) + row_bias
+        w = u.reshape(4, -1)
+        w = np.exp(w - w.max(-1, keepdims=True))
+        w = w / w.sum(-1, keepdims=True)
+        out = np.einsum("qm,md->qd", w, r.reshape(-1, D_MODEL)).reshape(-1)
+        return float(out @ proj[:, 0] + bias[0])
+
+
 def main():
     ref = NumpyNeedle()
     oracle = np.load(os.path.join(HERE, "oracle.npz"))
