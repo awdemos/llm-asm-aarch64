@@ -1,14 +1,43 @@
 # Inkling-2-Mini-Prime — architecture spec (I0)
 
 Reference for the bare-metal AArch64 port. Extracted from
-`transformers/models/inkling2/modeling_inkling2.py` (the `rse` venv fork) and
-`config.json`. The golden output reference is `reference/golden.json`
-(greedy tokens + logprobs from the running SGLang server).
+`transformers/models/inkling2_loop/modeling_inkling2_loop.py` (the `rse` venv
+fork) and `config.json`. The golden output reference is `reference/golden.json`
+(greedy tokens + logprobs from the running SGLang server) and
+`reference/hf_intermediates.npz` (per-layer-pass hidden states from the HF
+model — the authoritative oracle).
 
-> **Scope note.** This is a large, custom MoE architecture — nothing like the
-> Qwen3 dense engine. The port is staged (I0 spec/reference → I1 exporter →
-> I2 tokenizer → I3+ kernels), each kernel byte-verified against the golden
-> reference and (once captured) per-layer intermediates.
+> **CORRECTION (important).** The model is **`inkling2_loop`**, a *recurrent*
+> architecture — NOT the single-pass `inkling2`. The first draft of this spec
+> and the numpy `forward_ref.py` were based on `inkling2` and are therefore
+> wrong; the loop structure below supersedes them. See "Loop structure".
+
+> **Scope note.** This is a large, custom MoE + recurrent architecture —
+> nothing like the Qwen3 dense engine. The port is staged (I0 spec/reference →
+> I1 exporter → I2 tokenizer → I3+ kernels), each kernel verified against the
+> HF per-layer intermediates (`hf_intermediates.npz`) and the golden output.
+
+## Loop structure (the defining feature)
+
+`loop_config = {core_start: 6, core_end: 18, num_passes: 3, gate_rank: 64,
+is_varloop: False}`. The 24 layers run as:
+
+1. **Pre-loop** layers 0..5 — once.
+2. **First pass** over core layers 6..17 — once (builds `block_states`).
+3. **Passes 2 and 3** over core layers 6..17 — each pass **restarts from the
+   pre-loop hidden/block states** and receives **messages** from the previous
+   pass via `message_input(prev_block_states, prev_hidden, loop_layer_idx)`
+   (a `MessageAttentionResidual`, gated by a rank-64 `MessageGate`). Each pass
+   uses its own KV/conv cache slice (`cache_offset`).
+4. **Post-loop** layers 18..23 — once.
+5. `final_input` block-residual → final RMSNorm → untied `unembed` → softcap.
+
+So a forward pass executes 6 + 12×3 + 6 = **48 layer-passes** (matches the 49
+hidden states in `hf_intermediates.npz`: embed + 48). The core layers 6..17
+are the "loop" (recurrent-depth) block; `loop_config` gates how many times.
+
+The per-layer math (attention, conv, MoE, norms — below) is unchanged from the
+component sections; what changes is the **control flow** (the loop + messages).
 
 ## Config (text)
 
