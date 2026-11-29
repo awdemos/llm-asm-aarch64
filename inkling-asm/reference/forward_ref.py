@@ -171,8 +171,10 @@ class Model:
         xp = np.concatenate([np.zeros((k - 1, H), F32), x], axis=0)
         out = np.zeros_like(x)
         for t in range(T):
-            win = xp[t:t + k].reshape(k, nheads, ch)       # [k,nheads,ch]
-            tap = sw_h[None] + dyn[t][:, None, :]           # [nheads,ch,k]
+            # windows[lag] = token `lag` steps back (lag 0 = current), matching
+            # the dynamic-conv tap convention (static_w[0] weights the current token)
+            win = xp[t:t + k][::-1].reshape(k, nheads, ch)   # [k(lag),nheads,ch]
+            tap = sw_h[None] + dyn[t][:, None, :]             # [nheads,ch,k]
             out[t] = (win.transpose(1, 2, 0) * tap).sum(-1).reshape(H)
         return (out + x) / math.sqrt(2 * k + 1)
 
@@ -187,7 +189,8 @@ class Model:
         # norm: LogScaledL2Clip(scale[24,16], thr=rel_thr) then logscale
         scale = self.W(pref + "rel_l2_clip.scale")         # [nh, d_rel]
         rs = l2clip(rs * scale[None], self.rel_thr)
-        rs = logscale(rs, pos)
+        if not sliding:                       # full attn: LogScaledL2Clip; sliding: no log-scale
+            rs = logscale(rs, pos)
         proj = self.W(pref + "rel_logits_proj.proj")       # [d_rel, rel_extent]
         rel = np.einsum("thn,ne->the", rs, proj)           # [T,nh,rel_extent]
         # bias[q,h,k] = rel[q,h, clamp(q-k,0,ext-1)], zero if dist<0 or >=ext
@@ -210,7 +213,8 @@ class Model:
         q = linear(q_in, self.W(pref + "wq_du.weight")).reshape(T, nh, hd)
         qs = self.W(pref + "q_l2_clip.scale")
         q = l2clip(q * qs[None], self.qk_thr)
-        q = logscale(q, pos)
+        if not sliding:                       # full attn Q gets log-scale; sliding Q does not
+            q = logscale(q, pos)
         # K: linear -> conv -> L2Clip ; V: linear -> conv -> unweighted rms
         # sliding layers use a static depthwise conv; full layers a dynamic one.
         def kv_conv(which, lin_out, dyn_in):
@@ -296,7 +300,8 @@ class Model:
             qn = rms_norm(q_in, self.W(pref + "q_input_norm.weight"), self.eps)
             kn = rms_norm(k_in, self.W(pref + "k_input_norm.weight"), self.eps)
             vn = rms_norm(v_in, self.W(pref + "v_input_norm.weight"), self.eps)
-        attn = self.attention(layer, qn, kn, vn, x, pos, sliding)
+        # sinks / output gate / rel-pos bias all use the normed q-input (qn)
+        attn = self.attention(layer, qn, kn, vn, qn, pos, sliding)
         attn = self.short_conv(attn, self.W(pref + "attn_sconv.weight"))
         hidden = attn.astype(F32)
         if is_boundary:
