@@ -119,7 +119,45 @@ arm64-check: arm64 arm64-test-math arm64-test-threads arm64-test-model
 	readelf -d $(ARM64_TARGET) || true
 	wc -l aarch64/*.S aarch64/*.inc
 
-.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64 arm64-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads arm64-test-model
+# --- Phase 2: Bare-Metal AArch64 OS (QEMU virt) ---
+OS_ARM64_BUILD  := build/os-arm64
+OS_ARM64_ELF    := $(BUILD)/asm-llm-os-aarch64.elf
+OS_ARM64_AFLAGS := -I aarch64/ -I 02-baremetal-os/aarch64/ --defsym BARE_METAL=1
+
+$(OS_ARM64_BUILD):
+	mkdir -p $@
+
+$(OS_ARM64_BUILD)/%.o: aarch64/%.S aarch64/constants.inc | $(OS_ARM64_BUILD)
+	$(AARCH64_AS) $(OS_ARM64_AFLAGS) $< -o $@
+
+$(OS_ARM64_BUILD)/%.o: 02-baremetal-os/aarch64/%.S 02-baremetal-os/aarch64/os_constants.inc aarch64/constants.inc | $(OS_ARM64_BUILD)
+	$(AARCH64_AS) $(OS_ARM64_AFLAGS) $< -o $@
+
+OS_ARM64_OBJS := \
+	$(OS_ARM64_BUILD)/boot.o \
+	$(OS_ARM64_BUILD)/drivers.o \
+	$(OS_ARM64_BUILD)/runtime.o \
+	$(OS_ARM64_BUILD)/kernel.o \
+	$(OS_ARM64_BUILD)/math.o \
+	$(OS_ARM64_BUILD)/matmul.o \
+	$(OS_ARM64_BUILD)/threads.o \
+	$(OS_ARM64_BUILD)/tokenizer.o \
+	$(OS_ARM64_BUILD)/transformer.o
+
+$(OS_ARM64_ELF): $(OS_ARM64_OBJS) 02-baremetal-os/aarch64/linker.ld
+	$(AARCH64_LD) -T 02-baremetal-os/aarch64/linker.ld $(OS_ARM64_OBJS) -o $@
+
+os-arm64: $(OS_ARM64_ELF)
+
+os-arm64-run: $(OS_ARM64_ELF)
+	qemu-system-aarch64 -M virt -cpu host -enable-kvm -m 2G -smp 4 \
+		-kernel $(OS_ARM64_ELF) -initrd "$(MODEL)" \
+		-append '$(CMDLINE)' -nographic
+
+os-arm64-img: $(OS_ARM64_ELF)
+	objcopy -O binary $(OS_ARM64_ELF) $(BUILD)/asm-llm-os-aarch64.img
+
+.PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64 arm64-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads arm64-test-model os-arm64 os-arm64-run os-arm64-img
 
 all: inference $(TEST) os train
 
