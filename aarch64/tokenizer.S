@@ -10,14 +10,6 @@
 .extern sys_write_all
 .extern str_len
 
-// Load a 32-bit immediate that may need movz+movk
-.macro LDIMM32 reg, val
-    movz    \reg, #((\val) & 0xFFFF)
-    .if ((\val) >> 16) != 0
-    movk    \reg, #(((\val) >> 16) & 0xFFFF), lsl #16
-    .endif
-.endm
-
 .section .text
 
 .global tok_encode_bpe
