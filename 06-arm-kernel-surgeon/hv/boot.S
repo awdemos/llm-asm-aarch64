@@ -1,11 +1,21 @@
 // ============================================================================
-// 06-arm-kernel-surgeon — M0 EL2 bootstrap
+// 06-arm-kernel-surgeon — M1 EL2 bootstrap: stage-2 isolation + serial HUD mux
 // Boots as a raw ARM64 Image at EL2 (qemu -M virt,virtualization=on -kernel),
 // unpacks a guest bundle (stock arm64 Linux Image + initrd) from -initrd,
 // patches the QEMU-generated DTB (memory window, initrd location), and
-// ERETs into the unmodified guest at EL1. Stage-2 isolation arrives in M1;
-// M0 runs with HCR_EL2.VM=0 (IPA == PA) and reserves the low 32 MiB of RAM
-// for the surgeon by shrinking the guest's /memory node.
+// ERETs into the unmodified guest at EL1 with HCR_EL2.VM=1.
+//
+// Stage-2 map (4K granule, 39-bit IPA, VMID=1):
+//   [0x00000000, 1 GiB)      Device (GIC, virtio-mmio, PCIe MMIO, PL011...)
+//   [0x09000000, +4K)        PL011 page READ-ONLY: guest TX writes fault to
+//                            EL2 and are emulated -> every console byte is
+//                            muxed through the surgeon (serial HUD)
+//   [0x40000000, 0x42000000) UNMAPPED — the surgeon's own 32 MiB (code,
+//                            tables, stack, future model/arena). Any guest
+//                            touch = stage-2 violation dump + halt.
+//   [0x42000000, 4 GiB)      guest RAM, Normal RW (IPA == PA)
+//   [0x4010000000, +256 MiB) PCIe ECAM, Device
+//   [0x8000000000, +512 GiB) PCIe 64-bit MMIO window, Device (guest BARs)
 // ============================================================================
 
 .equ PL011_BASE,        0x09000000
@@ -31,6 +41,11 @@
                                         // RW (EL1 A64, VM=0) | ATA (MTE) |
                                         // TID3 (bit 15) |
                                         // API+APK (Pointer Authentication)
+.equ HCR_GUEST_S2,      HCR_GUEST | (1 << 0)    // + VM: stage-2 translation on
+.equ VTCR_S2,           0x80033598      // T0SZ=24 (40-bit IPA), SL0=start L0,
+                                        // 4K granule, WB-WB inner-shareable,
+                                        // PS=42-bit, bit31 RES1
+.equ S2_VMID,           1
 .equ SPSR_EL1H_MASKED,  0x3C5           // DAIF masked, EL1h
 .equ CNTHCTL_GUEST,     0xC03           // EL1P{C,T}EN + EL1V{C,T}EN
 
@@ -92,6 +107,132 @@ _start:
     ldr     x9, =0x30C5183D             // SCTLR_EL2 RES1 | M | C | I
     msr     sctlr_el2, x9
     isb
+
+    // ---- M1: build stage-2 translation tables (4K granule, 40-bit IPA) ----
+    // Zero all seven tables (L0, L1, L2-low, L2-mid, L2-ecam, L3-uart,
+    // L1-high = 28 KiB).
+    ldr     x9, =s2_l0
+    movz    x10, #0x700                 // 28 KiB / 16
+.Lz_s2:
+    stp     xzr, xzr, [x9], #16
+    subs    x10, x10, #1
+    b.ne    .Lz_s2
+
+    // L0 root: [0] -> L1 (low 512 GiB), [1] -> L1-high (PCIe 64-bit window)
+    ldr     x9, =s2_l0
+    ldr     x10, =s2_l1
+    orr     x10, x10, #3
+    str     x10, [x9]
+    ldr     x10, =s2_l1_high
+    orr     x10, x10, #3
+    str     x10, [x9, #8]
+
+    // L1 (512 x 1 GiB)
+    ldr     x9, =s2_l1
+    ldr     x10, =s2_l2_low
+    orr     x10, x10, #3                // table descriptor
+    str     x10, [x9]                   // L1[0]   -> low 1 GiB (device)
+    ldr     x10, =s2_l2_mid
+    orr     x10, x10, #3
+    str     x10, [x9, #8]               // L1[1]   -> surgeon hole + guest RAM
+    movz    x10, #0x7FD                 // Normal RW block (AF, SH=inner, S2AP=RW)
+    movk    x10, #0x8000, lsl #16
+    str     x10, [x9, #16]              // L1[2]   = PA 0x80000000 guest RAM
+    movz    x10, #0x7FD
+    movk    x10, #0xC000, lsl #16
+    str     x10, [x9, #24]              // L1[3]   = PA 0xC0000000 guest RAM
+    ldr     x10, =s2_l2_ecam
+    orr     x10, x10, #3
+    str     x10, [x9, #(256*8)]         // L1[256] -> PCIe ECAM
+
+    // L2-low: [0, 1 GiB) as Device 2 MiB blocks, except L2[72] -> L3-uart
+    ldr     x9, =s2_l2_low
+    movz    x11, #0
+.Ls2_low:
+    lsl     x10, x11, #21               // PA = i * 2 MiB
+    movz    x12, #0x4C1                 // Device-nGnRnE RW block (AF, S2AP=RW)
+    orr     x10, x10, x12
+    str     x10, [x9, x11, lsl #3]
+    add     x11, x11, #1
+    cmp     x11, #512
+    b.ne    .Ls2_low
+    ldr     x10, =s2_l3_uart
+    orr     x10, x10, #3
+    str     x10, [x9, #(72*8)]          // L2[72]: 0x09000000 -> L3 page table
+
+    // L3-uart: [0x09000000, +2 MiB) as Device 4K pages; page 0 (PL011) is
+    // READ-ONLY so every guest TX write stage-2-faults into the HUD mux.
+    ldr     x9, =s2_l3_uart
+    movz    x11, #0
+    movz    x13, #0x0900, lsl #16       // 0x09000000
+.Ls2_u:
+    add     x10, x13, x11, lsl #12
+    movz    x12, #0x4C3                 // Device RW page
+    orr     x10, x10, x12
+    str     x10, [x9, x11, lsl #3]
+    add     x11, x11, #1
+    cmp     x11, #512
+    b.ne    .Ls2_u
+    movz    x10, #0x0900, lsl #16
+    movz    x12, #0x443                 // Device RO page (S2AP=01)
+    orr     x10, x10, x12
+    str     x10, [x9]                   // L3[0]: PL011 page read-only
+
+    // L2-mid: [0x40000000, 0x42000000) stays ZERO (surgeon hole);
+    // [0x42000000, 0x80000000) guest RAM as Normal RW 2 MiB blocks
+    ldr     x9, =s2_l2_mid
+    movz    x11, #16
+.Ls2_mid:
+    movz    x10, #0x4000, lsl #16      // 0x40000000
+    add     x10, x10, x11, lsl #21     // PA = 0x40000000 + i * 2 MiB (identity)
+    movz    x12, #0x7FD
+    orr     x10, x10, x12
+    str     x10, [x9, x11, lsl #3]
+    add     x11, x11, #1
+    cmp     x11, #512
+    b.ne    .Ls2_mid
+
+    // L2-ecam: [0x4010000000, +256 MiB) as Device 2 MiB blocks (L2[8..135])
+    ldr     x9, =s2_l2_ecam
+    movz    x11, #8
+.Ls2_ecam:
+    movz    x10, #0x40, lsl #32         // 0x4000000000
+    add     x10, x10, x11, lsl #21      // + i * 2 MiB
+    movz    x12, #0x4C1
+    orr     x10, x10, x12
+    str     x10, [x9, x11, lsl #3]
+    add     x11, x11, #1
+    cmp     x11, #136
+    b.ne    .Ls2_ecam
+
+    // L1-high: [0x8000000000, +512 GiB) PCIe 64-bit MMIO window, all Device
+    // 1 GiB blocks (only ever touched through assigned BARs)
+    ldr     x9, =s2_l1_high
+    movz    x11, #0
+.Ls2_hi:
+    movz    x10, #0x80, lsl #32         // 0x8000000000
+    add     x10, x10, x11, lsl #30      // + i * 1 GiB
+    movz    x12, #0x4C1
+    orr     x10, x10, x12
+    str     x10, [x9, x11, lsl #3]
+    add     x11, x11, #1
+    cmp     x11, #512
+    b.ne    .Ls2_hi
+
+    // Program VTCR/VTTBR now; VM=1 only takes effect at the final HCR write.
+    ldr     x9, =VTCR_S2
+    msr     vtcr_el2, x9
+    ldr     x9, =s2_l0
+    movz    x10, #S2_VMID, lsl #48
+    orr     x9, x9, x10
+    msr     vttbr_el2, x9
+    dsb     sy
+    tlbi    vmalls12e1
+    dsb     sy
+    isb
+
+    adr     x0, msg_s2map
+    bl      puts
 
     // ---- validate QEMU DTB ----
     cbz     x19, .Lfail_dtb
@@ -169,8 +310,8 @@ _start:
     isb
 
     // ---- EL2 control state for the guest ----
-    ldr     x9, =HCR_GUEST
-    msr     hcr_el2, x9                 // VM=0: stage-2 off (M0)
+    ldr     x9, =HCR_GUEST_S2
+    msr     hcr_el2, x9                 // VM=1: stage-2 isolation on (M1)
     msr     cptr_el2, xzr               // no FP/SIMD traps
     msr     hstr_el2, xzr
     msr     mdcr_el2, xzr               // no PMU/debug traps (reset is UNKNOWN)
@@ -426,8 +567,26 @@ guest_sync:
     b.eq    .Lsysreg
     cmp     x10, #0x09                  // trapped PAC instruction
     b.eq    .Lpac
+    cmp     x10, #0x24                  // data abort (stage-2 fault)
+    b.eq    .Ls2_data
+    cmp     x10, #0x20                  // instruction abort (stage-2 fault)
+    b.eq    .Ls2_fault
     b       trap_dump
 .Lfwd:
+    ldr     x9, [sp, #56]               // guest x0 = PSCI function id
+    bic     x9, x9, #1
+    movz    x10, #0x0008
+    movk    x10, #0x8400, lsl #16
+    cmp     x9, x10                     // SYSTEM_OFF / SYSTEM_RESET?
+    b.ne    .Lfwd_smc
+    ldr     x9, =stats_printed          // (real HW only: QEMU TCG handles
+    ldr     x10, [x9]                   //  guest PSCI internally, never traps)
+    cbnz    x10, .Lfwd_smc
+    movz    x10, #1
+    str     x10, [x9]
+    bl      print_stats
+.Lfwd_smc:
+    ldr     x0, [sp, #56]               // restore function id for the call
     smc     #0                          // QEMU provides PSCI; result in x0
     str     x0, [sp, #56]               // PSCI result survives the restore
     b       .Ldone
@@ -515,7 +674,9 @@ guest_sync:
     br      x10                         // -> x13 = X(Rn)
 .Lrd_done:
     cbz     x14, .Lsctlr_val            // value read (SCTLR path)
-    msr     elr_el2, x13                // branch to target (no auth)
+    cmp     x14, #3
+    b.eq    .Luart_store                // value read (UART TX emulation)
+    msr     elr_el2, x13                // PAC branch: branch to target
     mrs     x9, spsr_el2
     ldr     x10, =0xFFFFFFFFFCFFFFFF
     and     x9, x9, x10
@@ -648,7 +809,7 @@ guest_sync:
 .Ldecode:
     lsr     w12, w11, #22
     cmp     w12, #0x354                 // MSR/MRS (register) major opcode
-    b.ne    trap_dump
+    b.ne    .Lsys_skipprint
     tbnz    w11, #21, .Lmrs             // MRS (read)
     // MSR SCTLR_EL1: emulate at EL2 with BT0/BT1 (BTI) stripped — QEMU's
     // BTI tracking conflicts with our PAC-skip ERETs, so keep BTI off.
@@ -675,6 +836,17 @@ guest_sync:
     dsb     ish
     isb
     blr     x10                         // msr sctlr_el1, x13 ; ret
+    b       .Lskip
+.Lsys_skipprint:
+    // Trapped EC 0x18 that isn't MSR/MRS-major (e.g. a SYS op QEMU TCG
+    // refuses to virtualize): log the raw instruction and skip it.
+    stp     x9, x10, [sp, #-16]!
+    ldr     x0, =msg_sysinsn
+    bl      puts
+    mov     w0, w11
+    bl      puthex
+    bl      newline
+    ldp     x9, x10, [sp], #16
     b       .Lskip
 .Lskip:
     mrs     x9, elr_el2
@@ -829,6 +1001,145 @@ guest_sync:
     add     x9, x9, #4
     msr     elr_el2, x9
     b       .Ldone
+
+// ============================================================================
+// Stage-2 faults (M1). The only *expected* stage-2 fault is a guest write to
+// the read-only PL011 page: the serial HUD mux. It is emulated here and the
+// guest is resumed. Every other stage-2 fault is an isolation event (e.g. a
+// guest touch of the unmapped surgeon region) -> dump + halt.
+// ============================================================================
+.Ls2_data:
+    mrs     x9, hpfar_el2
+    ldr     x10, =0x000000FFFFFFFFF0
+    and     x9, x9, x10
+    lsl     x9, x9, #8                  // IPA[47:12] << 12
+    mrs     x10, far_el2
+    and     x10, x10, #0xFFF
+    orr     x9, x9, x10                 // faulting IPA
+    ldr     x10, =PL011_BASE
+    sub     x10, x9, x10
+    cmp     x10, #0x1000
+    b.hs    .Ls2_fault                  // not the UART page: isolation breach
+    mrs     x10, esr_el2
+    tbz     x10, #6, .Ls2_fault         // WnR=0 (read of RO page): unexpected
+    // fetch the faulting store instruction (guest VA -> PA via guest tables)
+    mrs     x9, elr_el2
+    mov     x12, #0x80000000
+    cmp     x9, x12
+    b.hs    .Ls2u_walk
+    mov     x0, x9                      // low VA: already a physical address
+    b       .Ls2u_fetch
+.Ls2u_walk:
+    mov     x0, x9
+    bl      guest_va_to_pa
+    cbz     x0, .Ls2_fault
+.Ls2u_fetch:
+    ldr     w11, [x0]                   // faulting store
+    ldr     w12, =0x3FE00000
+    and     w12, w11, w12
+    ldr     w13, =0x39000000
+    cmp     w12, w13                    // STR(B/H/W/X) imm unsigned offset
+    b.eq    .Ls2u_rt
+    ldr     w12, =0x3FE00C00
+    and     w12, w11, w12
+    ldr     w13, =0x38200800
+    cmp     w12, w13                    // STR(B/H/W/X) register offset
+    b.eq    .Ls2u_rt
+    b       .Ls2_fault                  // unhandled store form: dump
+.Ls2u_rt:
+    and     x12, x11, #31               // Rt
+    movz    x14, #3                     // continuation: .Luart_store
+    adr     x10, .Lrd_table
+    add     x10, x10, x12, lsl #2
+    br      x10                         // -> x13 = X(Rt) -> .Lrd_done
+
+.Luart_store:
+    // x13 = store value, w11 = faulting STR. Recompute the device IPA and
+    // perform the write for real (EL2 maps the low 1 GiB 1:1 as device).
+    mrs     x9, hpfar_el2
+    ldr     x10, =0x000000FFFFFFFFF0
+    and     x9, x9, x10
+    lsl     x9, x9, #8
+    mrs     x10, far_el2
+    and     x10, x10, #0xFFF
+    orr     x9, x9, x10                 // device PA of the access
+    adr     x10, uart_wr_count
+    ldr     x12, [x10]
+    add     x12, x12, #1
+    str     x12, [x10]                  // HUD stat: emulated UART writes
+    lsr     w12, w11, #30               // size
+    cmp     w12, #0
+    b.eq    .Lus_b
+    cmp     w12, #1
+    b.eq    .Lus_h
+    cmp     w12, #2
+    b.eq    .Lus_w
+    str     x13, [x9]
+    b       .Lus_count
+.Lus_b:
+    strb    w13, [x9]
+    b       .Lus_count
+.Lus_h:
+    strh    w13, [x9]
+    b       .Lus_count
+.Lus_w:
+    str     w13, [x9]
+.Lus_count:
+    ldr     x10, =PL011_BASE
+    cmp     x9, x10
+    b.ne    .Lus_done
+    adr     x10, uart_tx_count
+    ldr     x12, [x10]
+    add     x12, x12, #1
+    str     x12, [x10]                  // HUD stat: guest console bytes
+    // snoop the TX stream for "Power down" -> print the M1 HUD stats once
+    ldr     x10, =pdn_idx
+    ldr     x11, [x10]                  // rolling match position
+    adr     x12, s_powerdown
+    ldrb    w14, [x12, x11]             // expected char
+    cmp     w14, w13, uxtb
+    b.ne    .Lus_snooprst
+    add     x11, x11, #1
+    str     x11, [x10]
+    cmp     x11, #10                    // strlen("Power down")
+    b.ne    .Lus_done
+    ldr     x11, =stats_printed
+    ldr     x12, [x11]
+    cbnz    x12, .Lus_done
+    movz    x12, #1
+    str     x12, [x11]
+    bl      print_stats
+    b       .Lus_done
+.Lus_snooprst:
+    movz    x11, #0                     // restart match ('P' only at index 0)
+    and     w14, w13, #0xFF
+    cmp     w14, #'P'
+    b.ne    .Lus_snoopstore
+    movz    x11, #1
+.Lus_snoopstore:
+    str     x11, [x10]
+.Lus_done:
+    b       .Lskip                      // ELR += 4, restore, ERET
+
+.Ls2_fault:
+    adr     x0, msg_s2fault
+    bl      puts
+    mrs     x0, esr_el2
+    bl      puthex
+    adr     x0, msg_elr
+    bl      puts
+    mrs     x0, elr_el2
+    bl      puthex
+    adr     x0, msg_far
+    bl      puts
+    mrs     x0, far_el2
+    bl      puthex
+    adr     x0, msg_hpfar
+    bl      puts
+    mrs     x0, hpfar_el2
+    bl      puthex
+    bl      newline
+    b       halt
 
 trap_dump:
     stp     x0, x1, [sp, #-32]!
@@ -1018,6 +1329,25 @@ newline:
     mov     w0, #'\n'
     b       putc
 
+// print_stats: M1 HUD poweroff line (guest console bytes / emulated UART
+// writes / stage-2 violations). Clobbers x0/x9; safe from any trap context.
+print_stats:
+    stp     x30, xzr, [sp, #-16]!
+    adr     x0, msg_stats1
+    bl      puts
+    adr     x9, uart_tx_count
+    ldr     x0, [x9]
+    bl      puthex
+    adr     x0, msg_stats2
+    bl      puts
+    adr     x9, uart_wr_count
+    ldr     x0, [x9]
+    bl      puthex
+    adr     x0, msg_stats3
+    bl      puts
+    ldp     x30, xzr, [sp], #16
+    ret
+
 // putc(w0)
 putc:
     ldr     x9, =PL011_BASE
@@ -1055,7 +1385,13 @@ halt:
 
 // ============================================================================
 .section .rodata
-msg_banner:      .asciz "ARM-SURGEON M0: EL2 alive, unpacking guest\n"
+msg_banner:      .asciz "ARM-SURGEON M1: EL2 alive, unpacking guest\n"
+msg_s2map:       .asciz "ARM-SURGEON M1: stage-2 ON (VMID=1): surgeon [0x40000000,0x42000000) UNMAPPED | guest RAM RW | PL011 RO (TX trapped -> HUD) | ECAM device\n"
+msg_s2fault:     .asciz "ARM-SURGEON M1: S2 VIOLATION esr="
+msg_hpfar:       .asciz " hpfar="
+msg_stats1:      .asciz "\nARM-SURGEON M1: guest poweroff: console bytes="
+msg_stats2:      .asciz " uart-writes="
+msg_stats3:      .asciz " s2-violations=0\n"
 msg_kernel:      .asciz "ARM-SURGEON: guest kernel bytes = "
 msg_initrd:      .asciz "ARM-SURGEON: guest initrd bytes = "
 msg_enter:       .asciz "ARM-SURGEON: ERET -> guest EL1\n"
@@ -1066,6 +1402,8 @@ msg_dbg_copy:    .asciz "ARM-SURGEON: dbg dtb copied\n"
 msg_dbg_walk:    .asciz "ARM-SURGEON: dbg walk done\n"
 msg_dbg_istart:  .asciz "ARM-SURGEON: dbg patched initrd-start lo="
 msg_walkfail:    .asciz "ARM-SURGEON: WALKFAIL va="
+msg_sysinsn:     .asciz "ARM-SURGEON: SYS-SKIP insn="
+s_powerdown:     .asciz "Power down"
 msg_tcr:         .asciz " tcr1="
 msg_ttbr1:       .asciz " ttbr1="
 msg_pfr1:        .asciz "ARM-SURGEON: PFR1 sanitized\n"
@@ -1087,6 +1425,18 @@ s_reg:           .asciz "reg"
 bundle_start:    .skip 8
 bundle_end:      .skip 8
 emu_scratch:     .skip 16
+uart_tx_count:   .skip 8
+uart_wr_count:   .skip 8
+pdn_idx:         .skip 8
+stats_printed:   .skip 8
+.balign 4096
+s2_l0:           .skip 4096
+s2_l1:           .skip 4096
+s2_l2_low:       .skip 4096
+s2_l2_mid:       .skip 4096
+s2_l2_ecam:      .skip 4096
+s2_l3_uart:      .skip 4096
+s2_l1_high:      .skip 4096
 .balign 4096
 l1_table:        .skip 4096
 .balign 16

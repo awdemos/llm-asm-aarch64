@@ -220,7 +220,7 @@ housekeeping, guest keeps its virtual timer (`CNTHV`) — standard.
 | # | Milestone | Exit criterion | Risk |
 |---|---|---|---|
 | M0 | EL2 hello + guest boot | unmodified Linux boots to shell under surgeon on qemu `-M virt,virtualization=on` (TCG) | low — Phase 2 `boot.S` is 80% of this |
-| M1 | Stage-2 isolation + serial HUD | guest runs with surgeon/model/arena unmapped; HUD interleaves with guest console | low |
+| M1 | Stage-2 isolation + serial HUD | guest runs with surgeon/model/arena unmapped; HUD interleaves with guest console | low — **DONE 2026-11-29** |
 | M2 | Mode-B interception | synthetic guest `panic()` trapped at watched symbol; state dump on serial; PASS/HALT paths work | medium (step-over dance) |
 | M3 | Engine in the loop | Qwen3-0.6B generates a 3-line decision for a captured fault, on worker cores, guest frozen | low — engine already bare-metal proven |
 | M4 | PATCH_WORD + resume | NULL-deref scenario patched (`NOP`/`MOV` guard) and guest continues; validator rejects hostile patches | high (recovery-point policy) |
@@ -303,3 +303,76 @@ Hard-won TCG/platform facts (each cost real debugging time):
    ELR_EL2/SPSR_EL2).
 
 Next: M1 (stage-2 isolation + serial HUD multiplexing).
+
+---
+
+## 12. M1 bring-up log (2026-11-29) — DONE
+
+Stage-2 isolation + serial HUD multiplexing, all in `hv/boot.S` (~1,400
+lines). `make run` → unmodified Debian guest boots to `JEV_GUEST_SUCCESS` +
+clean poweroff in ~15 s under TCG, with **zero** stage-2 violations.
+
+Stage-2 map (4K granule, 40-bit IPA, VMID=1, `VTCR_EL2=0x80033598`,
+L0 root):
+
+| IPA range | Mapping |
+|---|---|
+| `[0, 1 GiB)` | Device (GIC, virtio-mmio, PCIe low MMIO, PL011…) via L2 blocks |
+| `[0x09000000, +4K)` | PL011 page **read-only** (S2AP=01) — every guest TX write faults to EL2 and is emulated → the serial HUD mux |
+| `[0x40000000, 0x42000000)` | **UNMAPPED** — surgeon image, tables, stacks (future model/arena). Guest touch = `S2 VIOLATION` dump + halt |
+| `[0x42000000, 4 GiB)` | guest RAM, Normal RW, IPA == PA |
+| `[0x4010000000, +256 MiB)` | PCIe ECAM, Device |
+| `[0x8000000000, +512 GiB)` | PCIe 64-bit MMIO window, Device (guest BARs) |
+
+The UART TX trap decodes the faulting store (`STR[B/H/W/X]` imm unsigned
+offset and register-offset forms), reads Rt via the register table, performs
+the write to the real PL011 at EL2, snoops the byte stream, and skips the
+instruction. Boot cost: ~22k emulated TX writes, ~109k trapped EL1 sysreg
+accesses, ~90 trapped EL0 sysreg accesses per boot — TCG absorbs it fine.
+
+Poweroff HUD: the snooped TX stream is matched against `"Power down"`; on
+match the surgeon prints `console bytes / uart-writes / s2-violations` once.
+(A PSCI `SYSTEM_OFF` hook exists too, but see fact 2 below — it can only
+fire on real hardware.)
+
+Verified by negative test: rebuilding with the L2-mid fill starting at index
+32 (punching a stage-2 hole over the kernel Image) makes the guest's first
+fetch at `0x42080000` die with
+`S2 VIOLATION esr=0x82000006 hpfar=0x420800` — the isolation tripwire works.
+
+Hard-won facts (each cost real debugging time):
+
+1. **Identity-mapped L2 blocks still need the base added.** The first L2-mid
+   fill wrote `PA = i*2MiB`, forgetting the `0x40000000` base — the guest's
+   first fetch at `0x42080000` read zeros and took an "Undefined Instruction"
+   to a NULL `VBAR_EL1` (PC=0x200 loop). Symptom of a stage-2 mapping bug:
+   the guest dies *without any trap reaching EL2*; use `-d int` and look for
+   the first `EL1 -> EL1` exception.
+2. **QEMU TCG handles guest PSCI internally — HVC/SMC from EL1 never trap to
+   EL2** (zero HVC exceptions in a full `-d int` boot, yet `psci: PSCIv1.1
+   detected` and clean poweroff). The M0 "PSCI forward" path is dead code
+   under TCG; keep it for real hardware, but any PSCI interception
+   (CPU_ON worker pool, poweroff hook) needs `-machine psci=off` plus our own
+   PSCI implementation, or console/state snooping instead.
+3. **The guest assigns PCIe BARs in the 64-bit window** `[0x8000000000,
+   0x10000000000)` (virtio-pci on `-M virt`). A 39-bit IPA space faults the
+   first BAR write (`S2 VIOLATION ... hpfar=0x80000000` = IPA 0x8000000000).
+   Fix: L0 root, `T0SZ=24` (40-bit IPA), `PS=42-bit`, L1-high mapping the
+   whole 512 GiB window as Device.
+4. **A function that makes calls cannot end in a tail call.** `print_stats`
+   ended with `b puts` after a `bl puthex`; puthex "restored" x30 to its own
+   return address, so `puts` returned into the middle of `print_stats` —
+   an 11.8M-line `s2-violations=0` loop at EL2. Save/restore x30 around any
+   function that both calls and tail-calls.
+5. **Stage-2 fault triage**: `HPFAR_EL2[39:4] << 12 | FAR[11:0]` = faulting
+   IPA; `ESR.DFSC 0b0001xx` = stage-2 translation fault level; `ISS.S1PTW=1`
+   means the fault happened during a guest stage-1 table walk. UART emulation
+   needs the faulting instruction: fetch via `ELR_EL2` through the guest
+   VA→PA walker (kernel text is a high VA).
+6. **Guest EL0 sysreg traps (EC 0x18) are timing-dependent** (vDSO-era
+   userspace); when the guest-VA walk of the trap PC succeeds but the insn
+   isn't MSR/MRS-major, log + skip (`SYS-SKIP`) rather than halt — M0 only
+   survived these by walk-fail luck.
+
+Next: M2 (Mode-B interception — synthetic guest `panic()` trapped at a
+watched symbol, state dump, PASS/HALT paths).
