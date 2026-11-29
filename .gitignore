@@ -16,3 +16,9 @@ checkpoints/
 .venv/
 __pycache__/
 *.log
+05-ebpf-jev/kernel/
+05-ebpf-jev/runs/
+05-ebpf-jev/testbed/root.ext4
+05-ebpf-jev/testbed/vmlinuz
+05-ebpf-jev/testbed/initrd
+05-ebpf-jev/testbed/config

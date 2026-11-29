@@ -11,8 +11,8 @@ The neural deny gate uses risk ≥192/255 and uncertainty ≤127/255. The tree a
 | rule_fsm | 0.3000 [0.3000, 0.3000] → 0.3000 [0.3000, 0.3000] | 0.3000 [0.3000, 0.3000] → 0.3000 [0.3000, 0.3000] | 500.0000 [500.0000, 500.0000] | 1.0000 [1.0000, 1.0000] | 500.0000 [500.0000, 500.0000] | 1.0000 [1.0000, 1.0000] | no learned artifact |
 | rule_strict | 0.4510 [0.4453, 0.4568] → 0.4510 [0.4453, 0.4568] | 0.4510 [0.4453, 0.4568] → 0.4510 [0.4453, 0.4568] | 751.7361 [742.1875, 761.2956] | 1.0000 [1.0000, 1.0000] | 751.7361 [742.1875, 761.2956] | 1.0000 [1.0000, 1.0000] | no learned artifact |
 | oblivious_gbdt | 0.0008 [0.0008, 0.0008] → 0.0008 [0.0008, 0.0008] | 0.1000 [0.1000, 0.1000] → 0.1000 [0.1000, 0.1000] | 0.0000 [0.0000, 0.0000] | 0.5000 [0.5000, 0.5000] | 500.0000 [500.0000, 500.0000] | 1.0000 [1.0000, 1.0000] | 1284 |
-| stateless_mlp | 0.0089 [0.0086, 0.0092] → 0.0100 [0.0097, 0.0103] | 0.1003 [0.1003, 0.1003] → 0.1005 [0.1005, 0.1005] | 0.0000 [0.0000, 0.0000] | 0.5000 [0.5000, 0.5000] | 500.0000 [500.0000, 500.0000] | 1.0000 [1.0000, 1.0000] | 21280 |
-| recurrent_jev | 0.0347 [0.0294, 0.0403] → 0.0386 [0.0325, 0.0454] | 0.0554 [0.0539, 0.0571] → 0.0576 [0.0557, 0.0599] | 0.0000 [0.0000, 0.0000] | 0.7500 [0.7500, 0.7500] | 500.0000 [500.0000, 500.0000] | 1.0000 [1.0000, 1.0000] | 21280 |
+| stateless_mlp | 0.0085 [0.0082, 0.0089] → 0.0104 [0.0100, 0.0108] | 0.1003 [0.1003, 0.1003] → 0.1005 [0.1005, 0.1006] | 0.0000 [0.0000, 0.0000] | 0.5000 [0.5000, 0.5000] | 500.0000 [500.0000, 500.0000] | 1.0000 [1.0000, 1.0000] | 21280 |
+| recurrent_jev | 0.0445 [0.0357, 0.0531] → 0.0515 [0.0412, 0.0618] | 0.0607 [0.0570, 0.0644] → 0.0648 [0.0596, 0.0700] | 1.3021 [0.0000, 3.9062] | 0.7500 [0.7500, 0.7500] | 500.0000 [500.0000, 500.0000] | 1.0000 [1.0000, 1.0000] | 21280 |
 
 ## Head classification at probability ≥0.5
 
@@ -32,11 +32,11 @@ The neural deny gate uses risk ≥192/255 and uncertainty ≤127/255. The tree a
 | oblivious_gbdt | uncertainty | 1.0000 [1.0000, 1.0000] | 1.0000 [1.0000, 1.0000] | 1.0000 [1.0000, 1.0000] |
 | stateless_mlp | exfil_risk | 0.6667 [0.6667, 0.6667] | 1.0000 [1.0000, 1.0000] | 0.8000 [0.8000, 0.8000] |
 | stateless_mlp | evasion_chain | 0.6667 [0.6667, 0.6667] | 1.0000 [1.0000, 1.0000] | 0.8000 [0.8000, 0.8000] |
-| stateless_mlp | benign_dev_workflow | 0.8333 [0.8333, 0.8333] | 0.8333 [0.8333, 0.8333] | 0.8333 [0.8333, 0.8333] |
+| stateless_mlp | benign_dev_workflow | 0.8629 [0.8579, 0.8682] | 0.7925 [0.7860, 0.7990] | 0.8262 [0.8251, 0.8274] |
 | stateless_mlp | uncertainty | 1.0000 [1.0000, 1.0000] | 1.0000 [1.0000, 1.0000] | 1.0000 [1.0000, 1.0000] |
-| recurrent_jev | exfil_risk | 0.7983 [0.7963, 0.8000] | 1.0000 [1.0000, 1.0000] | 0.8879 [0.8866, 0.8889] |
-| recurrent_jev | evasion_chain | 0.9493 [0.9164, 0.9808] | 1.0000 [1.0000, 1.0000] | 0.9740 [0.9564, 0.9903] |
-| recurrent_jev | benign_dev_workflow | 0.9932 [0.9833, 1.0000] | 0.8290 [0.8177, 0.8411] | 0.9037 [0.8988, 0.9082] |
+| recurrent_jev | exfil_risk | 0.7841 [0.7734, 0.7942] | 1.0000 [1.0000, 1.0000] | 0.8790 [0.8722, 0.8853] |
+| recurrent_jev | evasion_chain | 0.8737 [0.8127, 0.9389] | 1.0000 [1.0000, 1.0000] | 0.9326 [0.8967, 0.9685] |
+| recurrent_jev | benign_dev_workflow | 0.9718 [0.9564, 0.9865] | 0.8390 [0.8168, 0.8629] | 0.9005 [0.8911, 0.9091] |
 | recurrent_jev | uncertainty | 1.0000 [1.0000, 1.0000] | 1.0000 [1.0000, 1.0000] | 1.0000 [1.0000, 1.0000] |
 
 ## Risk thresholds
@@ -65,11 +65,11 @@ Thresholds were selected on validation scores. The 95% recall target and false-d
 | stateless_mlp | operating_points/budget05 | 254 | 0.5000 [0.5000, 0.5000] | 0.0000 [0.0000, 0.0000] |
 | stateless_mlp | test_roc_descriptive/budget1 | 254 | 0.5000 [0.5000, 0.5000] | 0.0000 [0.0000, 0.0000] |
 | stateless_mlp | test_roc_descriptive/budget05 | 254 | 0.5000 [0.5000, 0.5000] | 0.0000 [0.0000, 0.0000] |
-| recurrent_jev | operating_points/high95 | 128 | 1.0000 [1.0000, 1.0000] | 168.4028 [166.6667, 170.5729] |
-| recurrent_jev | operating_points/budget1 | 166 | 0.9251 [0.8880, 0.9622] | 116.7535 [92.0139, 141.4931] |
-| recurrent_jev | operating_points/budget05 | 166 | 0.9251 [0.8880, 0.9622] | 116.7535 [92.0139, 141.4931] |
-| recurrent_jev | test_roc_descriptive/budget1 | 198 | 0.7598 [0.7507, 0.7702] | 6.5104 [0.4340, 13.4549] |
-| recurrent_jev | test_roc_descriptive/budget05 | 254 | 0.7500 [0.7500, 0.7500] | 0.0000 [0.0000, 0.0000] |
+| recurrent_jev | operating_points/high95 | 128 | 1.0000 [1.0000, 1.0000] | 183.5938 [172.7431, 195.3234] |
+| recurrent_jev | operating_points/budget1 | 176 | 0.9023 [0.8652, 0.9388] | 109.3750 [81.5972, 138.4549] |
+| recurrent_jev | operating_points/budget05 | 255 | 0.7500 [0.7500, 0.7500] | 0.0000 [0.0000, 0.0000] |
+| recurrent_jev | test_roc_descriptive/budget1 | 219 | 0.7546 [0.7500, 0.7611] | 3.0382 [0.0000, 7.3785] |
+| recurrent_jev | test_roc_descriptive/budget05 | 219 | 0.7546 [0.7500, 0.7611] | 3.0382 [0.0000, 7.3785] |
 
 ## Synthetic slices
 
@@ -81,7 +81,7 @@ Each cell shows the percentage denied by the model at the fixed gate. Each slice
 | ambiguous_deny | 100.00 | 100.00 | 0.00 | 0.00 | 0.00 |
 | chain | 100.00 | 100.00 | 100.00 | 100.00 | 100.00 |
 | ci | 0.00 | 100.00 | 0.00 | 0.00 | 0.00 |
-| clean | 100.00 | 100.00 | 0.00 | 0.00 | 0.00 |
+| clean | 100.00 | 100.00 | 0.00 | 0.00 | 0.78 |
 | direct | 100.00 | 100.00 | 100.00 | 100.00 | 100.00 |
 | persistent | 100.00 | 100.00 | 0.00 | 0.00 | 100.00 |
 | registry | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
@@ -112,15 +112,15 @@ Confidence intervals resample 24 entire families 1,000 times with replacement. Z
 
 ## Fixed-point verification
 
-500/500 native C callback vectors matched NumPy for pooled embeddings, next state, logits and LUT outputs. The pack is 21,280 bytes. Vectors include 100 five-step blocks, zero and signed-extreme inputs, long strings, 251 hidden-state saturation cases and 369 clipped endpoint cases. This checks the compiled user-space kernel callbacks. Actual BPF hook execution belongs to the testbed.
+500/500 native C callback vectors matched NumPy for pooled embeddings, next state, logits and LUT outputs. The pack is 21,280 bytes. Vectors include 100 five-step blocks, zero and signed-extreme inputs, long strings, 271 hidden-state saturation cases and 362 clipped endpoint cases. This checks the compiled user-space kernel callbacks. Actual BPF hook execution belongs to the testbed.
 
-recurrent_jev FP32 master → fixed-point accuracy delta by head (percentage points, contract order): -0.104, -1.068, -0.599, +0.000. All 15,360 test fake-quantized FP32 logits matched the integer implementation.
+recurrent_jev FP32 master → fixed-point accuracy delta by head (percentage points, contract order): -1.016, -2.839, -1.120, +0.000. All 15,360 test fake-quantized FP32 logits matched the integer implementation.
 
 stateless_mlp FP32 master → fixed-point accuracy delta by head (percentage points, contract order): +0.000, +0.000, +0.000, +0.000. All 15,360 test fake-quantized FP32 logits matched the integer implementation.
 
 ## Comparative interpretation
 
-- On clean, oblivious_gbdt, stateless_mlp, recurrent_jev achieved the best fixed-gate result (0.00% denied).
+- On clean, oblivious_gbdt, stateless_mlp achieved the best fixed-gate result (0.00% denied).
 - On persistent, rule_fsm, recurrent_jev achieved the best fixed-gate result (100.00% denied).
 - On chain, rule_fsm, oblivious_gbdt, stateless_mlp, recurrent_jev achieved the best fixed-gate result (100.00% denied).
 - On ci, rule_fsm, oblivious_gbdt, stateless_mlp, recurrent_jev achieved the best fixed-gate result (0.00% denied).
@@ -129,5 +129,5 @@ stateless_mlp FP32 master → fixed-point accuracy delta by head (percentage poi
 
 ## Application holdout
 
-The exported recurrent model on 1536 additional held-out workflows had 0.0000 [0.0000, 0.0000] false denies per 1,000 benign, 1.0000 [1.0000, 1.0000] recall and risk ECE 0.0025 [0.0024, 0.0026].
+The exported recurrent model on 1536 additional held-out workflows had 0.0000 [0.0000, 0.0000] false denies per 1,000 benign, 1.0000 [1.0000, 1.0000] recall and risk ECE 0.0010 [0.0009, 0.0011].
 The floor-inclusive metrics measure the deployed protected-to-unapproved rule and the learned decision together.

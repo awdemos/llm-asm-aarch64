@@ -173,6 +173,29 @@ Hard-won ABI/platform rules — every one of these was a real bug:
 - `md_beta2`: f64 constant typo (`0.99125` for `0.999`) inflated every
   AdamW step ~3× via bias correction.
 
+## Phases 4 & 5 (merged from upstream `llm.asm`)
+
+- **05-ebpf-jev — WORKING on AArch64.** eBPF is arch-neutral bytecode; the
+  port is build-level: `05-ebpf-jev/Makefile` auto-detects the arch
+  (`__TARGET_ARCH_arm64`), generates `kernel/vmlinux.h` from the running
+  kernel's BTF, and uses static `libbpf`/`json-c` from `~/.local`
+  (`DEPS_PREFIX`) when system packages are absent. Verified on DGX Spark:
+  `make check` → 500 vectors, 0 LSB; full ml pipeline
+  (`generate_dataset.py` + `train_and_eval.py`, CPU torch) → 500/500 native
+  C vectors matched; and the complete live in-kernel suite via
+  `testbed/build-arm64.sh` (docker-only Debian trixie arm64 guest image, no
+  host sudo) + `testbed/run_vm.sh` (qemu-system-aarch64, KVM if `/dev/kvm`
+  is accessible else multi-thread TCG) → `JEV_GUEST_SUCCESS`: all 4 LSM
+  hooks verified by the real 6.12.118 arm64 kernel verifier, exfil chain
+  denied with `-EPERM`, 0 leaked packets, 10,000-connect latency runs across
+  all 6 modes, atomic weight hot-swap. Host-direct loading needs root and
+  `bpf` in `/sys/kernel/security/lsm` (boot with `lsm=...,bpf`).
+- **04-ring1-kernel-surgeon — x86-64 only by design.** Its core is AMD
+  SVM/NPT/LAPIC plus x86-64 fault and patch semantics; an AArch64 version
+  would be a new ARM EL2 hypervisor, not a port. On AArch64 hosts the
+  training pipeline, dashboard, and the verifier's L1/L2 static tiers
+  (schema + Capstone) run fine; the L3 QEMU/KVM tier needs x86 KVM.
+
 ## Known limitations
 
 - Phase 2 OS: secondary cores parked (single-core inference); no SMP/GIC port.

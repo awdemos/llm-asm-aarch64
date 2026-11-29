@@ -1,5 +1,7 @@
 # 05 — eBPF-Jev: 21 KB Recurrent Decision Model Inside Linux 6.12 eBPF LSM
 
+> **AArch64 port (WORKING):** eBPF is architecture-neutral bytecode, so the port is build-system-level: `make` auto-detects the host arch (`__TARGET_ARCH_arm64` on aarch64), `kernel/vmlinux.h` is generated from the running kernel's BTF (`bpftool btf dump`), and `make check` passes bit-exact (**500 vectors, 0 LSB**) on NVIDIA DGX Spark (Cortex-X925/A725, kernel 7.0). Static `libbpf`/`json-c` in `~/.local` are picked up automatically (`DEPS_PREFIX`). For the live in-kernel run without host root, `testbed/build-arm64.sh` builds the Debian trixie arm64 guest image (docker-only, no sudo) and `testbed/run_vm.sh` boots it on `qemu-system-aarch64` (KVM when `/dev/kvm` is accessible, multi-thread TCG otherwise) with `lsm=...,bpf` on the guest cmdline. To load on the host directly you need root **and** `bpf` in the kernel's active LSM list (`cat /sys/kernel/security/lsm`; add `lsm=...,bpf` to the boot cmdline if missing).
+
 A fixed-point INT8 recurrent neural network (`21,280 B`) running directly inside four Linux `6.12.118` eBPF LSM hooks (`lsm/task_alloc`, `lsm/bprm_check_security`, `lsm/file_open`, `lsm/socket_connect`) to detect and block multi-step secret exfiltration with `-EPERM` before a single packet leaves the machine.
 
 - **0 floats**, **0 tail calls**, **0 userspace round-trips**
