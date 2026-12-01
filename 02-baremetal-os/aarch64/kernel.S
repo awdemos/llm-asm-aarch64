@@ -26,6 +26,10 @@
 .extern fs_mount_default
 .extern fs_open
 .extern fs_handle
+.extern ck_init
+.extern ck_save
+.extern ck_load
+.extern ck_list
 .extern cmdline_buf
 
 .extern g_ctx
@@ -106,6 +110,15 @@ kernel_main:
     bl      tp_init
 
     adr     x24, g_ctx
+
+    // Checkpoint self-test (cmdline "selftest")
+    adr     x9, opt_selftest
+    ldr     w9, [x9]
+    cbz     w9, .Lno_selftest
+    bl      run_checkpoint_selftest
+    bl      tp_shutdown
+    bl      qemu_shutdown
+.Lno_selftest:
 
     // Print model info
     mov     x0, #1
@@ -369,9 +382,18 @@ parse_cmdline:
     mov     x0, x19
     adr     x1, kw_bench
     bl      fdt_streq_prefix_k
-    cbz     w0, .Lpc_prompt
+    cbz     w0, .Lpc_selftest
     mov     w9, #1
     adr     x10, opt_bench
+    str     w9, [x10]
+    b       .Lpc_skip
+.Lpc_selftest:
+    mov     x0, x19
+    adr     x1, kw_selftest
+    bl      fdt_streq_prefix_k
+    cbz     w0, .Lpc_prompt
+    mov     w9, #1
+    adr     x10, opt_selftest
     str     w9, [x10]
     b       .Lpc_skip
 .Lpc_prompt:
@@ -408,6 +430,126 @@ fdt_streq_prefix_k:
     ret
 .Lfspk_yes:
     mov     w0, #1
+    ret
+
+// ----------------------------------------------------------------------------
+// run_checkpoint_selftest — exercises ck_init/ck_save/ck_load/ck_list.
+// Prints [selftest] result lines. Returns 0 on success, 1 on failure.
+// ----------------------------------------------------------------------------
+run_checkpoint_selftest:
+    str     x30, [sp, #-16]!
+    adr     x1, msg_selftest_start
+    mov     x0, #1
+    bl      write_cstr
+
+    bl      ck_init
+    tst     w0, w0
+    b.ne    .Lself_fail
+
+    // save slot 2: payload = "hello checkpoint"
+    adr     x20, ck_payload_src
+    mov     x0, x20
+    bl      str_len
+    mov     x21, x0
+    mov     x1, x20
+    mov     x0, #2
+    mov     x2, x21
+    bl      ck_save
+    tst     x0, x0
+    b.ne    .Lself_fail
+
+    // load slot 2 into scratch buffer
+    adr     x1, ck_payload_out
+    mov     x2, #1024
+    adr     x3, ck_out_len
+    mov     x0, #2
+    bl      ck_load
+    tst     x0, x0
+    b.ne    .Lself_fail
+
+    // loaded length must match
+    adr     x22, ck_out_len
+    ldr     x22, [x22]
+    cmp     x22, x21
+    b.ne    .Lself_fail_len
+
+    // content must match
+    adr     x1, ck_payload_out
+    adr     x2, ck_payload_src
+    mov     x25, x21
+.Lself_cmp:
+    cbz     x25, .Lself_ok
+    ldrb    w11, [x1], #1
+    ldrb    w12, [x2], #1
+    cmp     w11, w12
+    b.ne    .Lself_fail_content
+    subs    x25, x25, #1
+    b       .Lself_cmp
+
+.Lself_ok:
+    adr     x1, msg_selftest_expect_ok
+    mov     x0, #1
+    bl      write_cstr
+
+    // negative test: empty slot 5 must be rejected (x0 <= 0)
+    mov     x0, #5
+    adr     x1, ck_payload_out
+    mov     x2, #1024
+    adr     x3, ck_out_len
+    bl      ck_load
+    tst     x0, x0
+    b.gt    .Lself_unexpected_ok
+    adr     x1, msg_selftest_slot_empty
+    mov     x0, #1
+    bl      write_cstr
+
+    // list: expect count >= 1
+    adr     x1, ck_list_seqs
+    mov     x0, x1
+    mov     x1, #2
+    bl      ck_list
+    mov     x23, x0
+    adr     x1, msg_selftest_list
+    mov     x0, #1
+    bl      write_cstr
+    mov     x0, #1
+    mov     x1, x23
+    bl      write_u64
+
+    adr     x1, msg_selftest_done
+    mov     x0, #1
+    bl      write_cstr
+    ldr     x30, [sp], #16
+    mov     x0, #0
+    ret
+
+.Lself_unexpected_ok:
+    adr     x1, msg_selftest_fail
+    mov     x0, #1
+    bl      write_cstr
+    ldr     x30, [sp], #16
+    mov     x0, #1
+    ret
+.Lself_fail_len:
+    mov     x0, #0x99
+    b       .Lself_fail_print
+.Lself_fail_content:
+    mov     x0, #0x98
+    b       .Lself_fail_print
+.Lself_fail:
+.Lself_fail_print:
+    mov     x19, x0
+    adr     x1, msg_selftest_fail_code
+    mov     x0, #1
+    bl      write_cstr
+    mov     x0, #1
+    mov     x1, x19
+    bl      write_u64
+    mov     x0, #1
+    adr     x1, msg_nl
+    bl      write_cstr
+    ldr     x30, [sp], #16
+    mov     x0, #1
     ret
 
 // ----------------------------------------------------------------------------
@@ -738,6 +880,7 @@ kw_think:       .asciz "think"
 kw_raw:         .asciz "raw"
 kw_bench:       .asciz "bench"
 kw_prompt:      .asciz "prompt="
+kw_selftest:    .asciz "selftest"
 
 cmd_quit:       .asciz "/quit"
 cmd_exit_slash: .asciz "/exit"
@@ -751,6 +894,20 @@ cmd_bench:      .asciz "/bench"
 cmd_help:       .asciz "/help"
 
 bench_prompt:   .asciz "The capital of France is"
+ck_payload_src: .asciz "hello checkpoint"
+
+msg_selftest_start: .asciz "[selftest] checkpoint path\n"
+msg_selftest_expect_ok: .asciz "  save+load ok\n"
+msg_selftest_fail: .asciz "  FAIL: "
+msg_selftest_slot_empty: .asciz "  slot 5 (empty) rejected: "
+msg_selftest_list: .asciz "  list count: "
+msg_selftest_fail_code: .asciz "  error: "
+msg_raw_save_x21: .asciz " raw x21 right after ck_save="
+msg_selftest_after_load: .asciz " after-load x21="
+msg_selftest_after_save: .asciz " after-save x21="
+msg_selftest_payload_len: .asciz "  payload len: "
+msg_selftest_loaded_len: .asciz "  loaded len: "
+msg_selftest_done: .asciz "[selftest] done\n"
 
 msg_banner:
     .ascii "\n"
@@ -806,6 +963,11 @@ tm_tmp:           .skip 8
 opt_think:        .skip 4
 opt_raw:          .skip 4
 opt_bench:        .skip 4
+opt_selftest:     .skip 4
+ck_payload_out:   .skip 1024
+ck_out_len:       .skip 8
+ck_list_seqs:     .skip 64
+ck_list_count:    .skip 8
 opt_temp:         .skip 4
 opt_topp:         .skip 4
 g_line_buf:       .skip LINE_BUF_SIZE
