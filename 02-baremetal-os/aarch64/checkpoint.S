@@ -54,8 +54,9 @@ ck_init:
 // ----------------------------------------------------------------------------
 .global ck_save
 ck_save:
-    stp     x19, x20, [sp, #-32]!
+    stp     x19, x20, [sp, #-48]!
     stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
 
     mov     x19, x0                     // saved slot
     ldr     x12, =ck_audit
@@ -173,9 +174,9 @@ ck_save:
     mov     x0, #CK_OK
     sub     x0, x0, #5
 .Lck_save_ret:
-    add     sp, sp, #32
+    ldp     x23, x24, [sp, #32]
     ldp     x21, x22, [sp, #16]
-    ldp     x19, x20, [sp], #32
+    ldp     x19, x20, [sp], #48
     ret
 
 // ----------------------------------------------------------------------------
@@ -183,8 +184,9 @@ ck_save:
 // ----------------------------------------------------------------------------
 .global ck_load
 ck_load:
-    stp     x19, x20, [sp, #-32]!
+    stp     x19, x20, [sp, #-48]!
     stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
 
     mov     x19, x0                     // saved slot
     cmp     x0, #CK_SLOT_COUNT
@@ -328,9 +330,9 @@ ck_load:
     mov     x0, #CK_OK
     sub     x0, x0, #3
 .Lck_load_ret:
-    add     sp, sp, #32
+    ldp     x23, x24, [sp, #32]
     ldp     x21, x22, [sp, #16]
-    ldp     x19, x20, [sp], #32
+    ldp     x19, x20, [sp], #48
     ret
 
 // ----------------------------------------------------------------------------
@@ -338,6 +340,8 @@ ck_load:
 // ----------------------------------------------------------------------------
 .global ck_list
 ck_list:
+    stp     x9, x10, [sp, #-32]!
+    stp     x18, x19, [sp, #16]
     mov     x9, x1                  // requested max
     cmp     x1, #CK_SLOT_COUNT
     b.lo    .Lck_list_max
@@ -351,10 +355,10 @@ ck_list:
     b.hs    .Lck_list_done
     // read seq from live slot
     ldr     x8, =ck_slots
-    mov     x9, x18
+    mov     x12, x18
     ldr     x21, =CK_SLOT_SIZE
-    mul     x9, x9, x21
-    add     x8, x8, x9
+    mul     x12, x12, x21
+    add     x8, x8, x12
     ldr     x19, [x8, #CK_H_MAGIC]
     ldr     x20, =CK_MAGIC
     cmp     x19, x20
@@ -386,4 +390,6 @@ ck_list:
     b       .Lck_list_loop
 .Lck_list_done:
     mov     x0, x9
+    ldp     x18, x19, [sp, #16]
+    ldp     x9, x10, [sp], #32
     ret
