@@ -133,7 +133,7 @@ $(OS_ARM64_BUILD):
 $(OS_ARM64_BUILD)/%.o: aarch64/%.S aarch64/constants.inc | $(OS_ARM64_BUILD)
 	$(AARCH64_AS) $(OS_ARM64_AFLAGS) $< -o $@
 
-$(OS_ARM64_BUILD)/%.o: 02-baremetal-os/aarch64/%.S 02-baremetal-os/aarch64/os_constants.inc aarch64/constants.inc | $(OS_ARM64_BUILD)
+$(OS_ARM64_BUILD)/%.o: 02-baremetal-os/aarch64/%.S 02-baremetal-os/aarch64/os_constants.inc 02-baremetal-os/aarch64/fs_constants.inc aarch64/constants.inc | $(OS_ARM64_BUILD)
 	$(AARCH64_AS) $(OS_ARM64_AFLAGS) $< -o $@
 
 OS_ARM64_OBJS := \
@@ -141,6 +141,7 @@ OS_ARM64_OBJS := \
 	$(OS_ARM64_BUILD)/drivers.o \
 	$(OS_ARM64_BUILD)/runtime.o \
 	$(OS_ARM64_BUILD)/kernel.o \
+	$(OS_ARM64_BUILD)/fs.o \
 	$(OS_ARM64_BUILD)/math.o \
 	$(OS_ARM64_BUILD)/matmul.o \
 	$(OS_ARM64_BUILD)/threads.o \
