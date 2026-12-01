@@ -19,11 +19,13 @@
 .extern parse_u64
 .extern parse_f32
 .extern write_cstr
-.extern write_u64
 .extern write_f64_2dp
 
-.extern g_initrd_start
-.extern g_initrd_end
+.extern write_u64
+
+.extern fs_mount_default
+.extern fs_open
+.extern fs_handle
 .extern cmdline_buf
 
 .extern g_ctx
@@ -85,12 +87,14 @@ kernel_main:
 
     bl      parse_cmdline
 
-    // Load model from initrd (bare-metal: base + size)
-    adr     x9, g_initrd_start
-    ldr     x0, [x9]
-    adr     x9, g_initrd_end
-    ldr     x1, [x9]
-    sub     x1, x1, x0
+    // Load model through the FS-neutral interface (v1: default initrd backend)
+    bl      fs_mount_default
+    bl      fs_open
+    tst     x0, x0
+    b.ne    .Lkm_model_err
+    adr     x9, fs_handle
+    ldr     x0, [x9, #0]
+    ldr     x1, [x9, #8]
     adr     x9, opt_ctx
     ldr     x2, [x9]
     bl      model_init
