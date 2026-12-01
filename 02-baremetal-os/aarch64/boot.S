@@ -64,8 +64,8 @@ kernel_entry:
     adr     x9, bsp_stack_top
     mov     sp, x9
 
-    adr     x9, __bss_start
-    adr     x10, __bss_end
+    ldr     x9, =__bss_start
+    ldr     x10, =__bss_end
     cbz     x9, .Lbss_done              // safety
 .Lbss_loop:
     cmp     x9, x10

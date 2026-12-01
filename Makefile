@@ -133,7 +133,7 @@ $(OS_ARM64_BUILD):
 $(OS_ARM64_BUILD)/%.o: aarch64/%.S aarch64/constants.inc | $(OS_ARM64_BUILD)
 	$(AARCH64_AS) $(OS_ARM64_AFLAGS) $< -o $@
 
-$(OS_ARM64_BUILD)/%.o: 02-baremetal-os/aarch64/%.S 02-baremetal-os/aarch64/os_constants.inc 02-baremetal-os/aarch64/fs_constants.inc aarch64/constants.inc | $(OS_ARM64_BUILD)
+$(OS_ARM64_BUILD)/%.o: 02-baremetal-os/aarch64/%.S 02-baremetal-os/aarch64/os_constants.inc 02-baremetal-os/aarch64/fs_constants.inc 02-baremetal-os/aarch64/checkpoint_constants.inc aarch64/constants.inc | $(OS_ARM64_BUILD)
 	$(AARCH64_AS) $(OS_ARM64_AFLAGS) $< -o $@
 
 OS_ARM64_OBJS := \
@@ -146,7 +146,8 @@ OS_ARM64_OBJS := \
 	$(OS_ARM64_BUILD)/matmul.o \
 	$(OS_ARM64_BUILD)/threads.o \
 	$(OS_ARM64_BUILD)/tokenizer.o \
-	$(OS_ARM64_BUILD)/transformer.o
+	$(OS_ARM64_BUILD)/transformer.o \
+	$(OS_ARM64_BUILD)/checkpoint.o
 
 $(OS_ARM64_ELF): $(OS_ARM64_OBJS) 02-baremetal-os/aarch64/linker.ld
 	$(AARCH64_LD) -T 02-baremetal-os/aarch64/linker.ld $(OS_ARM64_OBJS) -o $@
