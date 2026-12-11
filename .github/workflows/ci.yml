@@ -74,6 +74,8 @@ jobs:
         run: make all
       - name: make check-all
         run: make check-all
+      - name: Compare the BPE tree to the scan on hosted and OS tokenizer objects
+        run: make bpe-check
       - name: Build Phase 6 (06-zero-app-os, pure NASM)
         run: |
           make -C 06-zero-app-os
