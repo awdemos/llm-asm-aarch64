@@ -45,14 +45,17 @@ build/nasm.flags: build/nasm.flags.force | build
 	@printf '%s\n' '$(NASMFLAGS)' > $@.tmp
 	@cmp -s $@ $@.tmp 2>/dev/null && rm -f $@.tmp || mv -f $@.tmp $@
 
+# The flat EFI loader uses intentional absolute relocations, including in its PE fixups.
+EFI_RELOC_FLAGS := -w-reloc-abs-dword -w-reloc-abs-qword
+
 build/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) build/manifest.inc build/ga102_blobs.inc build/nasm.flags
-	nasm -Wall -Werror $(TARGET_DEFINES) $(NASMFLAGS) -f bin $< -o $@
+	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(TARGET_DEFINES) $(NASMFLAGS) -f bin $< -o $@
 
 qwen35/build/qwen35_bm.bin: qwen35/bm_qwen35_main.asm qwen35/bm_qwen35.ld $(wildcard ../kernels/$(KERNEL_DIR)/qwen35-moe/*.asm ../kernels/$(KERNEL_DIR)/qwen35-moe/*.inc)
 	$(MAKE) -C qwen35 GPU_ISA=$(KERNEL_DIR)
 
 build/BOOTX64_QWEN35.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) $(OS_DEPS) qwen35/build/qwen35_bm.bin build/manifest.inc build/ga102_blobs.inc build/nasm.flags
-	nasm -Wall -Werror $(BAREMETAL_DEFINES) $(NASMFLAGS) -f bin $< -o $@
+	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(BAREMETAL_DEFINES) $(NASMFLAGS) -f bin $< -o $@
 
 qwen35-efi: build/BOOTX64_QWEN35.EFI
 
@@ -77,8 +80,9 @@ boot: media
 	python3 tests/boot.py img reboot
 	python3 tests/boot.py img corrupt
 
+# The native harness intentionally uses RIP-relative references from .text to .bss.
 build/native: tests/native.asm tests/shared.inc crc32.inc $(OBJECTS)
-	nasm -Wall -Werror -f elf64 $< -o build/native.o
+	nasm -Wall -Werror -w-reloc-rel-dword -f elf64 $< -o build/native.o
 	ld -z noexecstack -o $@ build/native.o $(OBJECTS)
 
 build/test_tiny_c: tests/native_tiny_c.asm os/tiny_c.inc os/tiny_c_state.inc | build
