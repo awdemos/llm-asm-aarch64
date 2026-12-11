@@ -52,6 +52,39 @@ def smoke(kernel):
                     raise RuntimeError(f"{command!r}: expected {expected!r}, got {output!r}")
                 print(f"PASS {command.decode()}: {expected.decode()}", flush=True)
 
+            # LEA computes the addresses without dereferencing them. Returning 1
+            # ends eval160 early and reports an arithmetic mismatch.
+            vm.stdin.write(b"eval160 2 0 0000\n")
+            read_until(vm.stdout, pending, b"EVAL_READY\n")
+            vm.stdin.write(b"""mov ecx, 7
+lea eax, [ecx*4 + 9]
+cmp eax, 37
+jne mismatch
+mov r12d, 11
+lea r9, [r12*8 - 3]
+cmp r9, 85
+jne mismatch
+lea eax, [37]
+cmp eax, 37
+jne mismatch
+mov edx, 3
+lea eax, [rdx+rcx*2]
+cmp eax, 17
+jne mismatch
+xor eax, eax
+ret
+mismatch:
+mov eax, 1
+ret
+END
+""")
+            output = read_until(vm.stdout, pending, PROMPT)
+            fields = next((line.split() for line in output.splitlines()
+                           if line.startswith(b"EVAL_OK ")), ())
+            if b"frames=2" not in fields or b"exit=0" not in fields:
+                raise RuntimeError(f"scaled index LEA produced the wrong value: {output!r}")
+            print("PASS eval160: LEA computes scaled indices with and without a base", flush=True)
+
             vm.stdin.write(b"halt\n")
             read_until(vm.stdout, pending, b"[boot] ACPI poweroff...\n")
             status = vm.wait(timeout=5)
