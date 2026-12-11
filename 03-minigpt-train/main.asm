@@ -29,7 +29,6 @@ extern sys_clock_ns
 extern sys_exit_group
 extern str_len
 extern str_eq
-extern parse_u64
 extern write_cstr
 extern write_u64
 extern write_f64_2dp
@@ -140,9 +139,10 @@ _start:
         jz      %%next
         inc     rbx
         cmp     rbx, r12
-        jae     .usage
+        jae     .err_integer
         mov     rdi, [r13 + rbx*8]
-        call    parse_u64
+        call    parse_train_u64
+        jc      .err_integer
         mov     %2, rax
         %if %3
             mov byte [rel opt_train_args], 1
@@ -987,9 +987,13 @@ _start:
     mov     edi, 8
     call    sys_exit_group
 
+.err_integer:
+    lea     rsi, [rel msg_err_integer]
+    jmp     .err_number
 .err_float:
-    mov     edi, 2
     lea     rsi, [rel msg_err_float]
+.err_number:
+    mov     edi, 2
     call    write_cstr
     mov     edi, 2
     mov     rsi, r14
@@ -1444,6 +1448,28 @@ eval_file_loss:
     %1 CST_LR_MAX, TRN_LR_MAX, eax
     %1 CST_WD, TRN_WD, eax
 %endmacro
+
+; rdi = unsigned decimal string. Returns a uint64 in rax, or CF on error.
+parse_train_u64:
+    xor     eax, eax
+    mov     r8d, 10
+    movzx   ecx, byte [rdi]
+.digit:
+    sub     ecx, '0'
+    cmp     ecx, 9
+    ja      .bad
+    mul     r8
+    jc      .bad
+    add     rax, rcx
+    jc      .bad
+    inc     rdi
+    movzx   ecx, byte [rdi]
+    test    ecx, ecx
+    jnz     .digit
+    ret
+.bad:
+    stc
+    ret
 
 ; rsi = decimal string. Returns 1..INT64_MAX in rax, or CF on error.
 parse_positive_step:
@@ -2826,6 +2852,7 @@ msg_err_save:      db "error: failed to save checkpoint", 10, 0
 msg_err_oom:       db "error: mmap arena allocation failed", 10, 0
 msg_err_shape:     db "error: --dim, --hidden and head_dim must be multiples of 16, and --heads must divide --dim", 10, 0
 msg_err_dump_path: db "error: --dump-debug path is longer than 493 bytes", 10, 0
+msg_err_integer:   db "error: expected an unsigned decimal integer for ", 0
 msg_err_float:     db "error: expected a finite decimal or scientific number for ", 0
 msg_err_state_args: db "error: --stop-after and --save-every need --save-state and --save; --save-state is for training without --dump-debug", 10, 0
 msg_err_resume_args: db "error: --resume restores training settings; omit overrides, --load, --sample-only, and --dump-debug", 10, 0

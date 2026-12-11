@@ -147,6 +147,8 @@ Captured from a real PTY (exact 80x24 cells, rendered via a single buffered `wri
 
 ## CLI Reference
 
+Integer operands use unsigned decimal digits without signs or suffixes.
+
 | Flag | Default | Description |
 |---|---:|---|
 | `--data <path>` | *(required to train)* | Input UTF-8/ASCII text corpus (auto-split 90% train / 10% val) |
