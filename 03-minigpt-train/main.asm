@@ -571,7 +571,14 @@ _start:
 
     mov     rdi, [rel opt_dump_debug]
     call    sys_mkdir
+    test    rax, rax
+    jns     .dump_dir_ready
+    cmp     rax, -EEXIST
+    je      .dump_dir_ready
+    mov     rdi, [rel opt_dump_debug]
+    call    fail_debug_dump
 
+.dump_dir_ready:
     ; Sample the fixed batch used across all steps in --dump-debug mode
     xor     edi, edi                    ; is_val = 0
     lea     rsi, [rbp + TRN_RNG]
@@ -2040,7 +2047,7 @@ dump_debug_init:
     lea     rdi, [rsp + 64]
     mov     rsi, rsp
     mov     edx, 64
-    call    write_file_raw
+    call    dump_debug_write
 
     lea     rdi, [rsp + 64]
     mov     rsi, [rel opt_dump_debug]
@@ -2050,7 +2057,7 @@ dump_debug_init:
     mov     rsi, [rbx + TRN_PARAMS]
     mov     rdx, [rbx + TRN_N_PARAMS]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     lea     rdi, [rsp + 64]
     mov     rsi, [rel opt_dump_debug]
@@ -2060,7 +2067,7 @@ dump_debug_init:
     mov     rsi, [rbx + TRN_BUF_BATCH_X]
     mov     rdx, [rbx + TRN_BT]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     lea     rdi, [rsp + 64]
     mov     rsi, [rel opt_dump_debug]
@@ -2070,7 +2077,7 @@ dump_debug_init:
     mov     rsi, [rbx + TRN_BUF_BATCH_Y]
     mov     rdx, [rbx + TRN_BT]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     add     rsp, 576
     pop     rbx
@@ -2088,7 +2095,7 @@ dump_debug_step0_grads:
     mov     rsi, [rbx + TRN_GRADS]
     mov     rdx, [rbx + TRN_N_PARAMS]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
     add     rsp, 512
     pop     rbx
     ret
@@ -2110,7 +2117,7 @@ dump_debug_final:
     mov     rdx, 4096
 .dl_ok:
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     mov     rdi, rsp
     mov     rsi, [rel opt_dump_debug]
@@ -2124,7 +2131,7 @@ dump_debug_final:
     mov     rdx, 4096
 .dr_ok:
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     mov     rdi, rsp
     mov     rsi, [rel opt_dump_debug]
@@ -2134,7 +2141,7 @@ dump_debug_final:
     mov     rsi, [rbx + TRN_PARAMS]
     mov     rdx, [rbx + TRN_N_PARAMS]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     add     rsp, 512
     pop     rbx
@@ -2381,28 +2388,52 @@ sys_mkdir:
     syscall
     ret
 
-; void write_file_raw(const char *path, const void *buf, uint64 len)
-write_file_raw:
+; void dump_debug_write(const char *path, const void *buf, uint64 len)
+; A debug run can only succeed if every artifact is written and closed.
+dump_debug_write:
     push    rbx
     push    r12
     push    r13
+    mov     rbx, rdi
     mov     r12, rsi
     mov     r13, rdx
     call    sys_openat_wr
     test    rax, rax
-    js      .done
-    mov     rbx, rax
-    mov     edi, ebx
+    js      .fail
+    mov     edi, eax
     mov     rsi, r12
     mov     rdx, r13
+    mov     r13, rax
     call    sys_write_all
-    mov     rdi, rbx
+    mov     r12, rax
+    mov     rdi, r13
     call    sys_close
-.done:
+    or      rax, r12                    ; negative if either write or close failed
+    js      .fail
     pop     r13
     pop     r12
     pop     rbx
     ret
+.fail:
+    mov     rdi, rbx
+    call    fail_debug_dump
+
+; noreturn fail_debug_dump(const char *path)
+fail_debug_dump:
+    push    rbx
+    mov     rbx, rdi
+    mov     edi, 2
+    lea     rsi, [rel msg_err_dump_io]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, rbx
+    call    write_cstr
+    mov     edi, 2
+    lea     rsi, [rel msg_nl]
+    mov     edx, 1
+    call    sys_write_all
+    mov     edi, 5
+    call    sys_exit_group
 
 ; void join_path(char *out, const char *dir, const char *file)
 join_path:
@@ -2812,6 +2843,7 @@ dbg_f_g0:          db "step0_grads.bin", 0
 dbg_f_losses:      db "losses.bin", 0
 dbg_f_lrs:         db "lrs.bin", 0
 dbg_f_final_w:     db "final_weights.bin", 0
+msg_err_dump_io:   db "error: --dump-debug failed to write ", 0
 
 msg_nl:            db 10
 msg_hdr_1:         db "[asm-gpt-train] Pure x86-64 Mini-GPT (FP32 AVX2+FMA, zero libc) | L=", 0
