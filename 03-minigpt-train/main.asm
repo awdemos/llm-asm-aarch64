@@ -446,6 +446,8 @@ _start:
     mov     rdi, [rel opt_data]
     test    rdi, rdi
     jz      .usage
+    cmp     qword [rbp + TRN_BATCH], 0
+    je      .err_empty_window
 
     mov     rdi, [rel opt_resume]
     test    rdi, rdi
@@ -467,6 +469,8 @@ _start:
     jmp     .ready_train
 
 .fresh_init:
+    cmp     qword [rbp + TRN_SEQ], 0
+    je      .err_empty_window
     mov     rdi, [rel opt_data]
     xor     esi, esi                    ; discover vocab from dataset
     call    load_dataset
@@ -940,15 +944,17 @@ _start:
     call    sys_exit_group
 
 .err_data:
-    mov     edi, 2
     lea     rsi, [rel msg_err_data]
-    call    write_cstr
-    mov     edi, 3
-    call    sys_exit_group
+    jmp     .print_data_error
+
+.err_empty_window:
+    lea     rsi, [rel msg_err_empty_window]
+    jmp     .print_data_error
 
 .err_data_short:
-    mov     edi, 2
     lea     rsi, [rel msg_err_data_short]
+.print_data_error:
+    mov     edi, 2
     call    write_cstr
     mov     edi, 3
     call    sys_exit_group
@@ -2849,6 +2855,7 @@ msg_err_eval_file: db "error: could not map evaluation file with at least two by
 msg_err_eval_vocab: db "error: evaluation file contains a byte absent from the checkpoint vocabulary", 10, 0
 msg_err_eval_loss: db "error: evaluation loss is nonfinite or out of range", 10, 0
 msg_err_data:      db "error: failed to load dataset", 10, 0
+msg_err_empty_window: db "error: --batch and --seq must be positive for training", 10, 0
 msg_err_data_short: db "error: dataset too short for --seq (the train and val splits need seq + 1 bytes each)", 10, 0
 msg_err_ckpt:      db "error: failed to load checkpoint", 10, 0
 msg_err_resume_ckpt: db "error: --resume needs a valid checkpoint from --save-state", 10, 0
