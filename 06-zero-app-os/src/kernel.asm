@@ -239,7 +239,7 @@ kernel_main:
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_mouse]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_run_mouse
 
@@ -251,7 +251,7 @@ kernel_main:
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_hang]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_run_hang
 
@@ -275,55 +275,55 @@ kernel_main:
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_sand]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_run_sand
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_snake]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_run_snake
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_arkanoid]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_run_arkanoid
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_mandelbrot]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_run_mandelbrot
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_eval160]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_eval160
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_r160_sand]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_r160_sand
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_r160_snake]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_r160_snake
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_r160_ark]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_r160_ark
 
     lea     rdi, [rel line_buf]
     lea     rsi, [rel cmd_str_r160_mand]
-    call    str_startswith
+    call    str_command
     test    eax, eax
     jnz     .do_r160_mand
 
@@ -1092,6 +1092,21 @@ str_startswith:
     ret
 .no:
     xor     eax, eax
+    ret
+
+
+; A shell command with optional arguments ends at NUL or a space.
+; Keep str_startswith for boot options that include an argument prefix.
+str_command:
+    call    str_startswith
+    test    eax, eax
+    jz      .done
+    cmp     byte [rdi], 0
+    je      .done
+    cmp     byte [rdi], ' '
+    je      .done
+    xor     eax, eax
+.done:
     ret
 
 ; uint64 parse_opt_u64(const char *s in rdi) -> 0 if none/empty

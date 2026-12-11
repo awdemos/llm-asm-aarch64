@@ -43,6 +43,7 @@ def smoke(kernel):
 
             for command, expected in (
                 (b"help", b"Commands:"),
+                (b"run160 snake2", b"Unknown command. Type 'help'."),
                 (b"run160 snake 2", b"[run160] OK frames=2"),
             ):
                 vm.stdin.write(command + b"\n")
