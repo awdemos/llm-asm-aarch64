@@ -686,12 +686,13 @@ _start:
     test    rcx, rcx
     jz      .schedule_output
     cmp     r13, [rel opt_stop_after]
-    jae     .schedule_output           ; .chk_save writes the last step
+    jae     .save_step                 ; save the last update before reporting it
     mov     rax, r13
     xor     edx, edx
     div     rcx
     test    rdx, rdx
     jnz     .schedule_output
+.save_step:
     mov     rdi, [rel opt_save]
     call    save_checkpoint
     test    rax, rax
@@ -825,9 +826,12 @@ _start:
     mov     rdi, [rel opt_save]
     test    rdi, rdi
     jz      .print_summary
+    cmp     qword [rel opt_save_every], 0
+    jne     .print_saved               ; .save_step already wrote the last update
     call    save_checkpoint
     test    rax, rax
     js      .err_save
+.print_saved:
     mov     edi, 1
     lea     rsi, [rel msg_saved]
     call    write_cstr

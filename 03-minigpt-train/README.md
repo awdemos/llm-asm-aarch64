@@ -226,10 +226,12 @@ does not support full state checkpoints.
 
 Use `--save-every` to keep a rolling checkpoint during long runs. For example,
 `--save checkpoints/latest.ckpt --save-state --save-every 100` saves after
-steps 100, 200, and so on, and at the final step even if it is between those
-boundaries. A resumed run checks the same global step multiples when you
-pass `--save-every` again. After an interruption, resume from the most recent
-successful save. A save error stops training and leaves the prior file intact.
+steps 100, 200, and so on, and at the last step of the run even if it is between
+those boundaries. Each save follows the optimizer update and precedes logging,
+validation, and sampling for that step. A resumed run checks the same global
+step multiples when you pass `--save-every` again. After an interruption, resume
+from the most recent successful save. A save error stops training and leaves
+the prior file intact.
 
 With the same trainer build, floating point behavior, and corpus bytes, a resumed
 run produces the same training batches, LR, optimizer updates, and final weights
