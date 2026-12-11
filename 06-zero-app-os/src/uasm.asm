@@ -1378,6 +1378,20 @@ encode_instruction:
 
 ; --- MOV ---
 .enc_mov:
+    ; 8-bit MOV has its own opcodes. An unsized memory operand can
+    ; infer its size from a register, but explicit sizes must agree.
+    xor     ebx, ebx
+    cmp     byte [rel op1 + O_SIZE], 8
+    je      .mov_byte
+    cmp     byte [rel op2 + O_SIZE], 8
+    jne     .mov_kinds
+.mov_byte:
+    mov     al, [rel op1 + O_SIZE]
+    or      al, [rel op2 + O_SIZE]
+    cmp     al, 8                       ; each operand must be 8 or unsized
+    jne     .bad_ops
+    mov     ebx, 1
+.mov_kinds:
     movzx   eax, byte [rel op1 + O_KIND]
     movzx   ecx, byte [rel op2 + O_KIND]
     cmp     eax, OP_REG
@@ -1404,6 +1418,7 @@ encode_instruction:
     lea     rdx, [rel op1]
     call    emit_rex_rm
     mov     edi, 0x89
+    sub     edi, ebx                    ; 0x88 for byte stores
     call    emit_u8
     movzx   edi, byte [rel op2 + O_REG]
     lea     rsi, [rel op1]
@@ -1419,6 +1434,7 @@ encode_instruction:
     lea     rdx, [rel op2]
     call    emit_rex_rm
     mov     edi, 0x8B
+    sub     edi, ebx                    ; 0x8A for byte loads
     call    emit_u8
     movzx   edi, byte [rel op1 + O_REG]
     lea     rsi, [rel op2]
@@ -1427,6 +1443,8 @@ encode_instruction:
 
 .mov_r_i:
     movzx   r12d, byte [rel op1 + O_REG]
+    test    ebx, ebx
+    jnz     .mov_r8_i
     mov     rbx, [rel op2 + O_IMM]
     cmp     byte [rel op1 + O_SIZE], 64
     je      .mov_r64_i
@@ -1444,6 +1462,11 @@ encode_instruction:
     mov     edi, ebx
     call    emit_u32
     jmp     .done
+
+.mov_r8_i:
+    lea     edi, [r12 + 0xB0]           ; AL, CL, DL, BL are the supported byte registers
+    call    emit_u8
+    jmp     .mov_i8
 
 .mov_r64_i:
     ; Check if imm fits in signed 32-bit [-0x80000000, 0x7FFFFFFF]
@@ -1499,6 +1522,7 @@ encode_instruction:
     lea     rdx, [rel op1]
     call    emit_rex_rm
     mov     edi, 0x89
+    sub     edi, ebx
     call    emit_u8
     movzx   edi, byte [rel op2 + O_REG]
     lea     rsi, [rel op1]
@@ -1514,12 +1538,20 @@ encode_instruction:
     lea     rdx, [rel op1]
     call    emit_rex_rm
     mov     edi, 0xC7
+    sub     edi, ebx                    ; 0xC6 for a byte immediate
     call    emit_u8
     xor     edi, edi
     lea     rsi, [rel op1]
     call    emit_modrm_rm
+    test    ebx, ebx
+    jnz     .mov_i8
     mov     edi, [rel op2 + O_IMM]
     call    emit_u32
+    jmp     .done
+
+.mov_i8:
+    mov     edi, [rel op2 + O_IMM]
+    call    emit_u8
     jmp     .done
 
 ; --- MOVZX reg, byte [mem] ---
