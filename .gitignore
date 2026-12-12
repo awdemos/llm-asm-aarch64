@@ -22,3 +22,4 @@ __pycache__/
 05-ebpf-jev/testbed/vmlinuz
 05-ebpf-jev/testbed/initrd
 05-ebpf-jev/testbed/config
+.desloppify/
