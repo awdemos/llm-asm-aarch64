@@ -127,6 +127,9 @@
 ;   R14 = half (0..1), R15 = K, R16 = W_row_stride.
 ; ============================================================================
 %macro EMIT_PF_GEMM_64x64_SETUP 0
+%ifdef SASS_SM120
+    S_CCTL_IVALL                                        ; SM120: L1 invalidate before X loads (PORTING_SM120 3.6)
+%endif
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)       ; bm_idx
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)       ; bn_idx
@@ -203,40 +206,40 @@
     S_LOP3_I            R14, R12, 64, LOP3_XOR, CTRL_ALU(1) ; ep2
     S_LOP3_I            R15, R12, 96, LOP3_XOR, CTRL_ALU(6) ; ep3
 
-    S_STS               R12, 0,    R64, CTRL_ALU(1)
-    S_STS               R12, 256,  R65, CTRL_ALU(1)
-    S_STS               R13, 0,    R66, CTRL_ALU(1)
-    S_STS               R13, 256,  R67, CTRL_ALU(1)
-    S_STS               R12, 2048, R68, CTRL_ALU(1)
-    S_STS               R12, 2304, R69, CTRL_ALU(1)
-    S_STS               R13, 2048, R70, CTRL_ALU(1)
-    S_STS               R13, 2304, R71, CTRL_ALU(1)
-    S_STS               R12, 4096, R72, CTRL_ALU(1)
-    S_STS               R12, 4352, R73, CTRL_ALU(1)
-    S_STS               R13, 4096, R74, CTRL_ALU(1)
-    S_STS               R13, 4352, R75, CTRL_ALU(1)
-    S_STS               R12, 6144, R76, CTRL_ALU(1)
-    S_STS               R12, 6400, R77, CTRL_ALU(1)
-    S_STS               R13, 6144, R78, CTRL_ALU(1)
-    S_STS               R13, 6400, R79, CTRL_ALU(1)
+    S_STS               R12, 0,    R64, CTRL_RD(RB120(4), 1)
+    S_STS               R12, 256,  R65, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 0,    R66, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 256,  R67, CTRL_RD(RB120(4), 1)
+    S_STS               R12, 2048, R68, CTRL_RD(RB120(4), 1)
+    S_STS               R12, 2304, R69, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 2048, R70, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 2304, R71, CTRL_RD(RB120(4), 1)
+    S_STS               R12, 4096, R72, CTRL_RD(RB120(4), 1)
+    S_STS               R12, 4352, R73, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 4096, R74, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 4352, R75, CTRL_RD(RB120(4), 1)
+    S_STS               R12, 6144, R76, CTRL_RD(RB120(4), 1)
+    S_STS               R12, 6400, R77, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 6144, R78, CTRL_RD(RB120(4), 1)
+    S_STS               R13, 6400, R79, CTRL_RD(RB120(4), 1)
 
-    S_STS               R14, 0,    R80, CTRL_ALU(1)
-    S_STS               R14, 256,  R81, CTRL_ALU(1)
-    S_STS               R15, 0,    R82, CTRL_ALU(1)
-    S_STS               R15, 256,  R83, CTRL_ALU(1)
-    S_STS               R14, 2048, R84, CTRL_ALU(1)
-    S_STS               R14, 2304, R85, CTRL_ALU(1)
-    S_STS               R15, 2048, R86, CTRL_ALU(1)
-    S_STS               R15, 2304, R87, CTRL_ALU(1)
-    S_STS               R14, 4096, R88, CTRL_ALU(1)
-    S_STS               R14, 4352, R89, CTRL_ALU(1)
-    S_STS               R15, 4096, R90, CTRL_ALU(1)
-    S_STS               R15, 4352, R91, CTRL_ALU(1)
-    S_STS               R14, 6144, R92, CTRL_ALU(1)
-    S_STS               R14, 6400, R93, CTRL_ALU(1)
-    S_STS               R15, 6144, R94, CTRL_ALU(1)
-    S_STS               R15, 6400, R95, CTRL_ALU(6)
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R14, 0,    R80, CTRL_RD(RB120(4), 1)
+    S_STS               R14, 256,  R81, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 0,    R82, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 256,  R83, CTRL_RD(RB120(4), 1)
+    S_STS               R14, 2048, R84, CTRL_RD(RB120(4), 1)
+    S_STS               R14, 2304, R85, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 2048, R86, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 2304, R87, CTRL_RD(RB120(4), 1)
+    S_STS               R14, 4096, R88, CTRL_RD(RB120(4), 1)
+    S_STS               R14, 4352, R89, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 4096, R90, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 4352, R91, CTRL_RD(RB120(4), 1)
+    S_STS               R14, 6144, R92, CTRL_RD(RB120(4), 1)
+    S_STS               R14, 6400, R93, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 6144, R94, CTRL_RD(RB120(4), 1)
+    S_STS               R15, 6400, R95, CTRL_RD(RB120(4), 6)
+    S_BAR_SYNC          CTRL_WAIT(WB120(16), 6)   ; SM120: STS read R12..R15 / R64..R95 (3.7)
 %endmacro
 
 ; ============================================================================
@@ -674,8 +677,8 @@ KERNEL k_moe_bucket_512
     S_IMAD_WIDE_U32_I   R28, R12, 4, R6, CTRL_ALU(6), PRED_P0
     S_LDG_E             R13, R28, 0, CTRL_WR(0, 4), PRED_P0
     S_NOP               CTRL_WAIT(1, 1)
-    S_STS               R1, 0, R13, CTRL_ALU(4)             ; s_tile_ids[tid]
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R1, 0, R13, CTRL_RD(RB120(3), 4)             ; s_tile_ids[tid]
+    S_BAR_SYNC          CTRL_WAIT(WB120(8), 6)   ; SM120: STS read (3.7)
 
     S_MOV_I             R15, 0, CTRL_ALU(6)                 ; byte_off = 0..1008 step 16
 .bk_p1_in:
@@ -702,8 +705,8 @@ KERNEL k_moe_bucket_512
     S_IADD3_R           R10, R10, R22, RZ,  CTRL_ALU(6)
 
     ; --- PASS 2: 256-thread double-buffered Hillis-Steele exclusive prefix sum ---
-    S_STS               R1, 0x800, R10, CTRL_ALU(4)
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R1, 0x800, R10, CTRL_RD(RB120(3), 4)
+    S_BAR_SYNC          CTRL_WAIT(WB120(8), 6)   ; SM120: STS read (3.7)
 
     %assign _hs_step 0
     %assign _hs_d 1
@@ -723,8 +726,8 @@ KERNEL k_moe_bucket_512
         S_LDS           R18, R17, _hs_src, CTRL_WR(1, 4)
         S_NOP           CTRL_WAIT(3, 1)
         S_IADD3_R       R16, R16, R18, RZ, CTRL_ALU(6), PRED_P0
-        S_STS           R1, _hs_dst, R16, CTRL_ALU(4)
-        S_BAR_SYNC      CTRL_ALU(6)
+        S_STS           R1, _hs_dst, R16, CTRL_RD(RB120(3), 4)
+        S_BAR_SYNC      CTRL_WAIT(WB120(8), 6)   ; SM120: STS read (3.7)
         %assign _hs_step (_hs_step + 1)
         %assign _hs_d (_hs_d << 1)
     %endrep
@@ -759,9 +762,9 @@ KERNEL k_moe_bucket_512
     S_LDG_E             R14, R28, 0, CTRL_WR(0, 1), PRED_P0
     S_LDG_E             R16, R30, 0, CTRL_WR(0, 4), PRED_P0
     S_NOP               CTRL_WAIT(1, 1)
-    S_STS               R1, 0x000, R14, CTRL_ALU(1)         ; s_tile_ids[tid]
-    S_STS               R1, 0x400, R16, CTRL_ALU(4)         ; s_tile_prob[tid]
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R1, 0x000, R14, CTRL_RD(RB120(3), 1)         ; s_tile_ids[tid]
+    S_STS               R1, 0x400, R16, CTRL_RD(RB120(3), 4)         ; s_tile_prob[tid]
+    S_BAR_SYNC          CTRL_WAIT(WB120(8), 6)   ; SM120: STS read (3.7)
 
     S_MOV_I             R15, 0, CTRL_ALU(6)                 ; byte_off = 0..1008 step 16
 .bk_p3_in:
@@ -790,13 +793,13 @@ KERNEL k_moe_bucket_512
     S_SEL_R             R45, R38, R45, P6, CTRL_ALU(1)      ; tok2
     S_SEL_R             R47, R39, R47, P6, CTRL_ALU(4)      ; tok3
     ; Advance cur_off chain (4c spacing on IADD3->IADD3, interleaved with elem 0 addr calc!)
-    S_MOV_R             R49, R48, CTRL_ALU(4)
-    S_IADD3_I           R49, R49, 1, RZ, CTRL_ALU(4), PRED_P0
-    S_MOV_R             R50, R49, CTRL_ALU(4)
-    S_IADD3_I           R50, R50, 1, RZ, CTRL_ALU(4), PRED_P1
-    S_MOV_R             R51, R50, CTRL_ALU(4)
-    S_IADD3_I           R51, R51, 1, RZ, CTRL_ALU(4), PRED_P2
-    S_MOV_R             R12, R51, CTRL_ALU(4)
+    S_MOV_R             R49, R48, CTRL_ALU(PAD120(4, 1))
+    S_IADD3_I           R49, R49, 1, RZ, CTRL_ALU(PAD120(4, 1)), PRED_P0
+    S_MOV_R             R50, R49, CTRL_ALU(PAD120(4, 1))
+    S_IADD3_I           R50, R50, 1, RZ, CTRL_ALU(PAD120(4, 1)), PRED_P1
+    S_MOV_R             R51, R50, CTRL_ALU(PAD120(4, 1))
+    S_IADD3_I           R51, R51, 1, RZ, CTRL_ALU(PAD120(4, 1)), PRED_P2
+    S_MOV_R             R12, R51, CTRL_ALU(PAD120(4, 1))
     S_IADD3_I           R12, R12, 1, RZ, CTRL_ALU(1), PRED_P3
 
     ; Batch pair 0 & 1 using dual address banks (R28..33 for elem 0, R52..57 for elem 1) -> 1 single rd_bar wait!
@@ -1132,6 +1135,9 @@ KERNEL k_moe_bucket_512
 %endmacro
 %macro MOE_GROUPED_GU_HMMA 2
 KERNEL %1
+%ifdef SASS_SM120
+    S_CCTL_IVALL                                        ; SM120: L1 invalidate before X loads (PORTING_SM120 3.6)
+%endif
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)       ; bm_idx
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)       ; expert e
@@ -1278,7 +1284,7 @@ KERNEL %1
     S_IMAD_WIDE_U32_I   R106, R112, Q5K_BLOCK_BYTES, R106, CTRL_ALU(1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 80, R108, CTRL_ALU(1), PRED_P5
 %else
-    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_ALU(1), PRED_P5
+    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_WAIT(WB120(2), 1), PRED_P5 ; SM120: hdr LDG read R106 (3.8)
     S_IMAD_WIDE_U32_I   R108, R112, 48, R108, CTRL_ALU(1), PRED_P5
 %endif
     S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(6), PRED_NP5
@@ -1416,6 +1422,9 @@ MOE_GROUPED_GU_HMMA k_moe_grouped_q5k_gu_hmma, 1
 ; ============================================================================
 %macro MOE_GROUPED_DOWN_HMMA 2
 KERNEL %1
+%ifdef SASS_SM120
+    S_CCTL_IVALL                                        ; SM120: L1 invalidate before X loads (PORTING_SM120 3.6)
+%endif
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)       ; bm_idx
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)       ; expert e
@@ -1547,7 +1556,7 @@ KERNEL %1
     S_IMAD_WIDE_U32_I   R108, R112, 80, R108, CTRL_ALU(1), PRED_P5
 %else
     ; Q4_K: new super-block -> blk += 144, qs += 48 (skip 16B hdr); else qs += 32
-    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_ALU(1), PRED_P5
+    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_WAIT(WB120(2), 1), PRED_P5 ; SM120: hdr LDG read R106 (3.8)
     S_IMAD_WIDE_U32_I   R108, R112, 48, R108, CTRL_ALU(1), PRED_P5
 %endif
     S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(6), PRED_NP5
@@ -1700,7 +1709,7 @@ KERNEL k_moe_scatter_add
     S_FADD_R            R16, R16, R20, CTRL_WAIT(2, 1)      ; wait bar 1
     S_FADD_R            R17, R17, R21, CTRL_ALU(1)
     S_FADD_R            R18, R18, R22, CTRL_ALU(1)
-    S_FADD_R            R19, R19, R23, CTRL_ALU(4)
+    S_FADD_R            R19, R19, R23, CTRL_ALU(PAD120(4, 5)) ; SM120: P1 guard 13 cycles after ISETP (3.9)
     S_BRA               .msa_lp, PRED_P1, CTRL_ALU(5)
 
     S_STG_E_128         R4, 0, R16, CTRL_ALU(6)
@@ -2047,10 +2056,10 @@ KERNEL k_moe_bucket_p2_scan
         S_NOP           CTRL_WAIT(1, 1)
         S_IADD3_R       R17, R17, R18, RZ, CTRL_ALU(6), PRED_P1
         S_IADD3_R       R19, R14, R12, RZ, CTRL_ALU(6)
-        S_STS           R19, 0, R17, CTRL_ALU(6)
+        S_STS           R19, 0, R17, CTRL_RD(RB120(3), 6)
         S_LOP3_I        R13, R13, 0x400, LOP3_XOR, CTRL_ALU(1)
         S_LOP3_I        R14, R14, 0x400, LOP3_XOR, CTRL_ALU(6)
-        S_BAR_SYNC      CTRL_ALU(6)
+        S_BAR_SYNC      CTRL_WAIT(WB120(8), 6)          ; SM120: STS read R17/R19 (3.7)
         %assign _d (_d << 1)
     %endrep
 
@@ -2929,6 +2938,9 @@ KERNEL k_gemm_q6k_hmma_sm86
 %endmacro
 
 KERNEL k_moe_grouped_iq4xs_hmma
+%ifdef SASS_SM120
+    S_CCTL_IVALL                                        ; SM120: L1 invalidate before X loads (PORTING_SM120 3.6)
+%endif
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)       ; bm_idx
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)       ; tile desc idx
