@@ -4,6 +4,12 @@
 
 bits 64
 default rel
+%ifndef SSE2
+%define SSE2 0
+%endif
+%if SSE2
+%include "sse2_compat.inc"      ; x86-64 baseline build: VEX scalar forms -> SSE2
+%endif
 
 %include "constants.inc"
 %include "gguf_consts.inc"
@@ -3697,8 +3703,15 @@ gpu_model_init:
     add     ecx, 16                     ; slots, as allocated in gpu_model_init
     shl     ecx, 5                      ; 32-byte moves per 1024 B slot
 .slot_mirror_lp:
+%if SSE2
+    movdqu  xmm0, [rsi]
+    movdqu  xmm1, [rsi + 16]
+    movdqu  [rdi], xmm0
+    movdqu  [rdi + 16], xmm1
+%else
     vmovdqu ymm0, [rsi]
     vmovdqu [rdi], ymm0
+%endif
     add     rsi, 32
     add     rdi, 32
     dec     ecx
