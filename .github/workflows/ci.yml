@@ -97,7 +97,8 @@ jobs:
           PTXAS_SM37: ${{ runner.temp }}/cuda114/ptxas
         run: python3 -B -m unittest -v test_toolchain.KeplerTests
 
-  # Fuzz the untrusted on-wire parsers (HTTP headers, chat JSON, DHCP options) with a
+  # Fuzz the untrusted on-wire parsers (HTTP headers, chat JSON, DHCP options, and the 02 network
+  # stack's frames and DHCP messages) with a
   # guard-page oracle: replay the committed corpus, then a short bounded libFuzzer run.
   fuzz:
     name: parser fuzzers (replay + short)
@@ -115,6 +116,10 @@ jobs:
       - name: Short bounded regression fuzz
         working-directory: 00-engine/baremetal
         run: make fuzz FUZZ_SECONDS=30
+      - name: Replay the network stack seeds (ARP / IPv4 / UDP / ICMP frames, DHCP messages)
+        run: make fuzz-net
+      - name: Short bounded fuzz of the network stack
+        run: make fuzz-net-run FUZZ_SECONDS=30
 
   # Build every phase and smoke-test Zero-App OS. No model needed.
   build:
@@ -288,6 +293,9 @@ jobs:
       - name: Build the OS kernel
         run: make os
 
+      - name: Build the OS kernel with networking (NET=1)
+        run: make os NET=1
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -355,6 +363,12 @@ jobs:
           python3 scripts/test_qemu_boot.py samp --accel kvm \
             --model "$MODEL" --ram "$RAM" \
             --log "build/ci-logs/samp-$SIZE.log"
+
+      - name: Network test (NET=1 on a virtio-net card, DHCP lease from QEMU, /net output)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        run: |
+          python3 scripts/test_qemu_boot.py net --accel kvm --kernel build/asm-llm-os-net.elf \
+            --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$SIZE.log"
 
       - name: Build the GRUB ISO and boot it
         if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
