@@ -58,6 +58,7 @@ def resolve_ovmf(code_arg, vars_arg):
 ap = argparse.ArgumentParser()
 ap.add_argument("media")
 ap.add_argument("log")
+ap.add_argument("--cpu", default="max", help="QEMU CPU model and feature flags")
 ap.add_argument("--edu", action="store_true")
 ap.add_argument("--iommu", action="store_true")
 ap.add_argument("--leds", action="store_true")
@@ -73,7 +74,7 @@ work = tempfile.mkdtemp(prefix="bmb-qemu-", dir=os.environ.get("TMPDIR"))
 vars_path = os.path.join(work, "vars.fd")
 shutil.copyfile(ovmf_vars, vars_path)
 machine = "q35,accel=tcg" + (",kernel-irqchip=split" if a.iommu else "")
-args = ["qemu-system-x86_64", "-machine", machine, "-cpu", "max", "-m", "2G", "-smp", "1",
+args = ["qemu-system-x86_64", "-machine", machine, "-cpu", a.cpu, "-m", "2G", "-smp", "1",
         "-display", "none", "-vga", "std", "-serial", "stdio", "-monitor", "none", "-net", "none",
         "-no-reboot",
         "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={ovmf_code}",

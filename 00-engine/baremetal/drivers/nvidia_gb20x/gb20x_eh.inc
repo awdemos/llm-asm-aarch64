@@ -1069,11 +1069,15 @@ eh_abort:
     mov rax,-1
     jmp eh_guard.back
 
-; eh_cpu_avx: AVX and F16C for the engine's row packers in boot services
+; eh_cpu_avx: AVX2, FMA and F16C for the dense engine in boot services
 ; (runtime.inc setup_cpu does this after ExitBootServices): CPUID checks,
 ; CR4.OSFXSR | OSXMMEXCPT | OSXSAVE, XCR0 |= x87 | SSE | AVX. eax = 1 ok.
 eh_cpu_avx:
     push rbx
+    xor eax,eax
+    cpuid
+    cmp eax,7
+    jb .unsupported
     mov eax,1
     cpuid
     xor eax,eax
@@ -1083,6 +1087,13 @@ eh_cpu_avx:
     jnc .out
     bt ecx,29                           ; F16C
     jnc .out
+    bt ecx,12                           ; FMA
+    jnc .out
+    mov eax,7
+    xor ecx,ecx
+    cpuid
+    bt ebx,5                            ; AVX2
+    jnc .unsupported
     mov rax,cr4
     or eax,(1 << 9) | (1 << 10) | (1 << 18)
     mov cr4,rax
@@ -1094,6 +1105,9 @@ eh_cpu_avx:
 .out:
     pop rbx
     ret
+.unsupported:
+    xor eax,eax
+    jmp .out
 
 ; eh_wd_kick: the engine's per-token watchdog re-arm (code eh_wd_code).
 eh_wd_kick:

@@ -21,7 +21,7 @@
 ;  4 the bytes sit in the FB stand-in at the carved FB offset
 ;  5 300 back-to-back submits: ring depth <= 32, every slot intact
 ;  6 one MEM_OP per channel, PDB = our PD4, before any new-table access
-;  7 AVX + F16C enabled (vcvtph2ps runs)
+;  7 AVX2 + FMA + F16C enabled
 ;  8 eh_gpu_init: local memory and SET_OBJECTs as nvrm.asm steps 13-15
 ;  9 lost copy-engine work: the wait runs out, eh_guard returns -1, fault 1
 ; Build: make ehsim (QEMU: tests/bmb_qemu.py build/ehsim/boot.iso LOG --edu).
@@ -133,6 +133,12 @@ entry:
     mov edi,0x45480001
     call watchdog
     mov dword [eh_wd_code],0x45480002
+    call eh_cpu_avx
+    test eax,eax
+    jnz .cpu_ok
+    say k_cpu_missing
+    jmp .end
+.cpu_ok:
     call find_edu
     test eax,eax
     jz .end
@@ -327,11 +333,12 @@ entry:
     mov edx,ebx
     call verdict
 
-    ; 7 AVX + F16C
-    call eh_cpu_avx
-    mov ebx,eax
-    test eax,eax
-    jz .c7
+    ; 7 Exercise the instructions after the entry check.
+    mov ebx,1
+    vpxor ymm0,ymm0,ymm0
+    vpaddd ymm0,ymm0,ymm0
+    vfmadd132ps ymm0,ymm0,ymm0
+    vzeroupper
     mov dword [half4],0x3c003c00        ; 1.0h x 2
     vcvtph2ps xmm0,[half4]
     vmovd eax,xmm0
@@ -628,7 +635,8 @@ k_c3: db '3 upload 40 MB + 4093 B via 16 MB stage, read back, equal',0
 k_c4: db '4 bytes at FB offset 64 MB of the FB stand-in',0
 k_c5: db '5 300 back-to-back submits: ring <= 32 deep, slots intact',0
 k_c6: db '6 one MEM_OP TLB invalidate per channel (our PD4) before new-table use; walks clean',0
-k_c7: db '7 AVX + F16C on (vcvtph2ps)',0
+k_cpu_missing: db 'EHSIM: unsupported engine CPU',13,10,0
+k_c7: db '7 AVX2 + FMA + F16C on',0
 k_c8g: db '8 eh_gpu_init: 32 MB VRAM local memory, compute + copy SET_OBJECT, semaphores',0
 k_c8: db '9 lost copy work: wait runs out, eh_guard -1, fault 1',0
 k_depth: db 'max ring depth seen: ',0

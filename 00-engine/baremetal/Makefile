@@ -431,6 +431,10 @@ ehsim-test: build/ehsim/boot.iso
 	python3 tests/bmb_qemu.py $< build/ehsim/qemu.log --edu --timeout 120
 	grep -q 'EHSIM PASS 9/9' build/ehsim/qemu.log
 	grep -q 'sim errors: 00' build/ehsim/qemu.log
+	@set -e; for feature in avx2 fma; do \
+		python3 tests/bmb_qemu.py $< build/ehsim/no-$$feature.log --edu --cpu max,-$$feature --timeout 60; \
+		grep -q 'EHSIM: unsupported engine CPU' build/ehsim/no-$$feature.log; \
+	done
 
 build/ehsim/BOOTX64.EFI: tests/eh_sim.asm tests/eh_simgpu.inc efi_header.inc drivers/nvidia_gb20x/gb20x_eh.inc drivers/nvidia_ga10x/r610_rpc.asm
 	mkdir -p $(@D)
