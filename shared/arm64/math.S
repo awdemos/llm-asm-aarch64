@@ -3,7 +3,7 @@
  * helpers below are for RoPE frequencies, not general libm replacements.
  */
     .text
-    .globl fast_expf, fast_sincosf, init_rope_freqs, rmsnorm, silu_mul
+    .globl fast_expf, fast_sincosf, fast_sincos_f64, init_rope_freqs, rmsnorm, silu_mul
 
 /* Broadcast one word from the float constant table. */
 .macro BC vd, off
@@ -32,24 +32,20 @@ fast_expf:
     fmls    v0.4s, v1.4s, v4.4s
     BC      4, F_LN2_LO
     fmls    v0.4s, v1.4s, v4.4s
+    /* Match the fused Horner steps in fast_expf_avx2. */
     BC      3, F_C6
     BC      4, F_C5
-    fmul    v3.4s, v3.4s, v0.4s
-    fadd    v3.4s, v3.4s, v4.4s
-    BC      4, F_C4
-    fmul    v3.4s, v3.4s, v0.4s
-    fadd    v3.4s, v3.4s, v4.4s
+    fmla    v4.4s, v3.4s, v0.4s
+    BC      3, F_C4
+    fmla    v3.4s, v4.4s, v0.4s
     BC      4, F_C3
-    fmul    v3.4s, v3.4s, v0.4s
-    fadd    v3.4s, v3.4s, v4.4s
-    BC      4, F_C2
-    fmul    v3.4s, v3.4s, v0.4s
-    fadd    v3.4s, v3.4s, v4.4s
-    BC      4, F_ONE
-    fmul    v3.4s, v3.4s, v0.4s
-    fadd    v3.4s, v3.4s, v4.4s
-    fmul    v3.4s, v3.4s, v0.4s
-    fadd    v3.4s, v3.4s, v4.4s
+    fmla    v4.4s, v3.4s, v0.4s
+    BC      3, F_C2
+    fmla    v3.4s, v4.4s, v0.4s
+    fmov    v4.4s, #1.0
+    fmla    v4.4s, v3.4s, v0.4s
+    fmov    v3.4s, #1.0
+    fmla    v3.4s, v4.4s, v0.4s
     BC      4, I_127
     add     v2.4s, v2.4s, v4.4s
     shl     v2.4s, v2.4s, #23
@@ -251,6 +247,45 @@ init_rope_freqs:
 rmsnorm:
     cbz     x3, .Lrn_done
     mov     x4, x1
+    /* Qwen3 widths are multiples of 32. Match the four 8-lane
+     * accumulators and reduction order of shared/math.asm. A change
+     * of a single ULP here can affect subsequent Q8 rounding. */
+    tst     x3, #31
+    b.ne    .Lrn_narrow
+    lsr     x5, x3, #5
+    movi    v16.4s, #0
+    movi    v17.4s, #0
+    movi    v18.4s, #0
+    movi    v19.4s, #0
+    movi    v20.4s, #0
+    movi    v21.4s, #0
+    movi    v22.4s, #0
+    movi    v23.4s, #0
+.Lrn_wide:
+    ldp     q2, q3, [x4], #32
+    fmla    v16.4s, v2.4s, v2.4s
+    fmla    v17.4s, v3.4s, v3.4s
+    ldp     q2, q3, [x4], #32
+    fmla    v18.4s, v2.4s, v2.4s
+    fmla    v19.4s, v3.4s, v3.4s
+    ldp     q2, q3, [x4], #32
+    fmla    v20.4s, v2.4s, v2.4s
+    fmla    v21.4s, v3.4s, v3.4s
+    ldp     q2, q3, [x4], #32
+    fmla    v22.4s, v2.4s, v2.4s
+    fmla    v23.4s, v3.4s, v3.4s
+    subs    x5, x5, #1
+    b.ne    .Lrn_wide
+    fadd    v16.4s, v16.4s, v18.4s
+    fadd    v17.4s, v17.4s, v19.4s
+    fadd    v20.4s, v20.4s, v22.4s
+    fadd    v21.4s, v21.4s, v23.4s
+    fadd    v16.4s, v16.4s, v20.4s
+    fadd    v17.4s, v17.4s, v21.4s
+    fadd    v16.4s, v16.4s, v17.4s
+    mov     v1.16b, v16.16b
+    b       .Lrn_reduce
+.Lrn_narrow:
     lsr     x5, x3, #2
     movi    v1.4s, #0
     cbz     x5, .Lrn_reduce
