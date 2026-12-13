@@ -161,6 +161,10 @@ There is no dynamic section in this file.
   -p "Объясни в двух предложениях, как работает стек вызовов в процессоре." -n 128 -t 16
 ```
 
+Chat accepts up to 65,535 bytes per input line. It rejects a line containing
+a NUL byte, a longer line, or a turn whose tokens exceed the context, and
+keeps the previous conversation. A terminal may impose a smaller line limit.
+
 > **Note: `<think>` blocks stay in chat history (known deviation, #12):**
 > In `--chat`, the KV cache is append-only, so the prompt tokens of each
 > assistant turn stay in the history of every later turn. In no-think mode
