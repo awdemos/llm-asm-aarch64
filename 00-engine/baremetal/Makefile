@@ -21,7 +21,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw
+.PHONY: all qwen35-efi iso usb-img media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit
 
 all: build/BOOTX64.EFI build/libgpu.so
 
@@ -494,17 +494,38 @@ build/bmload-m3sim/BOOTX64.EFI: $(M3B)/m3_blob.bin tests/m3_sim.inc tests/eh_sim
 M3HW_SERVER ?= 10.0.2.2:8471
 M3HW_SERVE_S ?= 1800
 M3HW_MODEL ?= $(HOME)/models/Qwen3-0.6B-Q8_0.gguf
+M3HW_BMB_ARGS = BMB_STEP=9 BMB_FW=610 BMB_TAG=$(1) \
+	BMB_DEFS="-DBMB_ENGINE -DM3_SERVE_S=$(M3HW_SERVE_S) -Ibuild/bmload$(1)/"
+
 m3hw: m3blob
 	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'm3hw: bmb.asm missing engine hook'; exit 1; }
 	$(MAKE) build/bmload-m3hw/manifest.inc BMLOAD_TAG=-m3hw BMLOAD_SERVER=$(M3HW_SERVER) \
 		BMLOAD_FILES=$(M3HW_MODEL)
 	rm -f build/bmb-610-s9-m3hw/BOOTX64.EFI
-	$(MAKE) bmb BMB_STEP=9 BMB_FW=610 BMB_TAG=-m3hw BMB_DEFS="-DBMB_ENGINE -DM3_SERVE_S=$(M3HW_SERVE_S) -Ibuild/bmload-m3hw/"
+	$(MAKE) bmb $(call M3HW_BMB_ARGS,-m3hw)
 	python3 tests/bmb_audit.py 9 build/bmb-610-s9-m3hw/BOOTX64.EFI --engine build/bmload-m3hw --serve-s $(M3HW_SERVE_S)
 	@if [ -n "$(IPXE_EFI)" ]; then \
 	  mmd -i build/bmb-610-s9-m3hw/optical/esp.img ::/EFI/NET && \
 	  mcopy -i build/bmb-610-s9-m3hw/optical/esp.img $(IPXE_EFI) ::/EFI/NET/IPXE.EFI && \
 	  rm -f build/bmb-610-s9-m3hw/bmb.iso build/bmb-610-s9-m3hw/bmb.img && \
-	  $(MAKE) bmb BMB_STEP=9 BMB_FW=610 BMB_TAG=-m3hw BMB_DEFS="-DBMB_ENGINE -DM3_SERVE_S=$(M3HW_SERVE_S) -Ibuild/bmload-m3hw/"; \
+	  $(MAKE) bmb $(call M3HW_BMB_ARGS,-m3hw); \
 	fi
 	$(M3_SHA256) build/bmb-610-s9-m3hw/BOOTX64.EFI build/bmb-610-s9-m3hw/bmb.iso $(IPXE_EFI)
+
+# Audit the hardware EFI with a synthetic dense GGUF (no firmware media).
+M3HW_AUDIT_TAG := -m3hw-audit
+M3HW_AUDIT_LOAD := build/bmload$(M3HW_AUDIT_TAG)
+M3HW_AUDIT_EFI := build/bmb-610-s9$(M3HW_AUDIT_TAG)/BOOTX64.EFI
+M3HW_AUDIT_MODEL := $(M3HW_AUDIT_LOAD)/tiny.gguf
+
+$(M3HW_AUDIT_MODEL): tests/test_bmload.py
+	mkdir -p $(@D)
+	PYTHONPATH=tests python3 -B -c 'import sys; from pathlib import Path; from test_bmload import make_min_dense_gguf; Path(sys.argv[1]).write_bytes(make_min_dense_gguf())' "$@"
+
+# Regenerate both manifest includes and force the EFI, whose rule does not track the manifest or blob.
+m3hw-audit: m3blob
+	$(MAKE) -B $(M3HW_AUDIT_LOAD)/manifest.inc BMLOAD_TAG=$(M3HW_AUDIT_TAG) BMLOAD_SERVER=$(M3HW_SERVER) \
+		BMLOAD_FILES=$(M3HW_AUDIT_MODEL)
+	rm -f $(M3HW_AUDIT_EFI)
+	$(MAKE) $(M3HW_AUDIT_EFI) $(call M3HW_BMB_ARGS,$(M3HW_AUDIT_TAG))
+	python3 tests/bmb_audit.py 9 $(M3HW_AUDIT_EFI) --engine $(M3HW_AUDIT_LOAD) --serve-s $(M3HW_SERVE_S)
