@@ -1181,6 +1181,7 @@ wm_redraw_all:
     push rbx
     cmp byte [draw_enabled],0
     je .ret
+    call gpu_restore_bar1_fb
     ; 1. Full canvas background
     xor edi,edi
     xor esi,esi
