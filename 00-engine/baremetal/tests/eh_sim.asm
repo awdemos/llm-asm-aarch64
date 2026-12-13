@@ -93,6 +93,14 @@ watchdog:
     xor edx,edx
     xor ecx,ecx
     boot_call BS_SET_WATCHDOG_TIMER
+    ; Model a firmware implementation using all six volatile XMM registers.
+    pxor xmm0,xmm0
+    pxor xmm1,xmm1
+    pxor xmm2,xmm2
+    pxor xmm3,xmm3
+    pxor xmm4,xmm4
+    pxor xmm5,xmm5
+    inc dword [wd_calls]
     ret
 
 %include "drivers/nvidia_ga10x/r610_structs.inc"
@@ -131,6 +139,33 @@ entry:
     call sim_setup
     test eax,eax
     jz .end
+    mov dword [wd_calls],0
+    pcmpeqd xmm0,xmm0
+    movdqa xmm1,xmm0
+    movdqa xmm2,xmm0
+    movdqa xmm3,xmm0
+    movdqa xmm4,xmm0
+    movdqa xmm5,xmm0
+    call eh_wd_kick
+    mov rax,-1
+    call eh_wd_due
+    mov qword [eh_wd_last],0
+    cmp dword [wd_calls],2
+    jne .wd_failed
+    pand xmm0,xmm1
+    pand xmm0,xmm2
+    pand xmm0,xmm3
+    pand xmm0,xmm4
+    pand xmm0,xmm5
+    pcmpeqd xmm1,xmm1
+    pcmpeqb xmm0,xmm1
+    pmovmskb eax,xmm0
+    cmp eax,0xffff
+    je .wd_ok
+.wd_failed:
+    say k_wd_fail
+    jmp .end
+.wd_ok:
     xor edi,edi
     mov esi,EFI_BOOT_SERVICES_DATA
     mov edx,(UP_BYTES + 0xfff) >> 12
@@ -583,6 +618,7 @@ align 4096, db 0
 data_page:
     dq PREFERRED_BASE+entry-image
 SIMGPU_DATA
+k_wd_fail: db 'FAIL watchdog XMM preservation',13,10,0
 k_banner: db 'eh_sim: GB20x engine HAL in QEMU (SIM, edu device, no GPU)',13,10,0
 k_pass: db 'PASS ',0
 k_fail: db 'FAIL ',0
@@ -612,6 +648,7 @@ sys_table: resq 1
 con_out: resq 1
 bs: resq 1
 SIMGPU_BSS
+wd_calls: resd 1
 cases: resd 1
 passed: resd 1
 src_buf: resq 1

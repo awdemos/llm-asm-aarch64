@@ -867,16 +867,7 @@ eh_wd_due:
     cmp rax,rcx
     jb .no
     mov [eh_wd_last],r9
-    push rdi
-    push rsi
-    push r8
-    push r10
-    mov edi,[eh_wd_code]
-    call EH_WATCHDOG
-    pop r10
-    pop r8
-    pop rsi
-    pop rdi
+    jmp eh_wd_kick
 .no:
     ret
 
@@ -1115,8 +1106,16 @@ eh_wd_kick:
     push r9
     push r10
     push r11
+    ; UEFI may use XMM0-XMM5. The engine can wait with live vector data.
+    push rbp
+    mov rbp,rsp
+    and rsp,-16
+    sub rsp,512
+    fxsave64 [rsp]
     mov edi,[eh_wd_code]
     call EH_WATCHDOG
+    fxrstor64 [rsp]
+    leave
     pop r11
     pop r10
     pop r9
