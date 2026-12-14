@@ -102,6 +102,60 @@ class MergeSafetensorsTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertFalse(output.exists())
 
+    def test_rejects_invalid_data_offsets(self):
+        for offsets in ([-1, 0], [1, 0], [1, 2], [False, 1], [0, 1.0], [0], [0, 1, 2], "01", None):
+            with self.subTest(offsets=offsets):
+                self.assert_rejected_layout({"x": offsets}, b"a")
+
+    def test_rejects_overlaps_and_unindexed_bytes(self):
+        self.assert_rejected_layout({"x": [0, 1], "y": [0, 1]}, b"a")
+        self.assert_rejected_layout({"x": [0, 1], "y": [2, 3]}, b"abc")
+        self.assert_rejected_layout({"x": [1, 2]}, b"ab")
+        self.assert_rejected_layout({"x": [0, 1]}, b"ab")
+        self.assert_rejected_layout({}, b"a")
+
+    def assert_rejected_layout(self, offsets, data):
+        header = {name: {"dtype": "U8", "shape": [1], "data_offsets": pair}
+                  for name, pair in offsets.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            shard, output = directory / "shard", directory / "out"
+            write_shard(shard, json.dumps(header).encode(), data)
+            original = shard.read_bytes()
+            for previous in (None, b"previous good output"):
+                with self.subTest(previous=previous):
+                    if previous is None:
+                        output.unlink(missing_ok=True)
+                    else:
+                        output.write_bytes(previous)
+                    entries = set(directory.iterdir())
+                    result = subprocess.run([sys.executable, SCRIPT, output, shard],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("data_offsets", result.stderr)
+                    self.assertIn(str(shard), result.stderr)
+                    self.assertEqual(output.read_bytes() if output.exists() else None, previous)
+                    self.assertEqual(shard.read_bytes(), original)
+                    self.assertEqual(set(directory.iterdir()), entries)
+
+    def test_preserves_header_order_with_empty_and_unsorted_tensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output = Path(tmp) / "shard", Path(tmp) / "out"
+            header = {
+                "y": {"dtype": "U8", "shape": [1], "data_offsets": [1, 2]},
+                "x": {"dtype": "U8", "shape": [1], "data_offsets": [0, 1]},
+                "empty": {"dtype": "U8", "shape": [0], "data_offsets": [1, 1]},
+            }
+            write_shard(shard, json.dumps(header).encode(), b"ab")
+            subprocess.run([sys.executable, SCRIPT, output, shard], check=True, capture_output=True)
+            merged = output.read_bytes()
+            n = struct.unpack("<Q", merged[:8])[0]
+            result = json.loads(merged[8:8 + n])
+            self.assertEqual(result["y"]["data_offsets"], [0, 1])
+            self.assertEqual(result["x"]["data_offsets"], [1, 2])
+            self.assertEqual(result["empty"]["data_offsets"], [2, 2])
+            self.assertEqual(merged[8 + n:], b"ba")
+
     def test_merges_distinct_shards(self):
         with tempfile.TemporaryDirectory() as tmp:
             first, second, output = (Path(tmp) / name for name in ("a", "b", "out"))

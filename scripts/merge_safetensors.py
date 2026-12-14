@@ -53,11 +53,13 @@ def main() -> int:
 
     tensors = []  # (name, meta, shard_path, shard_data_base)
     tensor_sources = {}
+    layouts = {}  # shard path -> (payload size, tensor ranges)
     for path in shards:
         with open(path, "rb") as f:
             (n,) = struct.unpack("<Q", f.read(8))
             # Keep duplicate names visible and distinguish objects from JSON arrays.
             header = json.loads(f.read(n), object_pairs_hook=tuple)
+            layouts[path] = (os.fstat(f.fileno()).st_size - (8 + n), [])
         if not isinstance(header, tuple):
             print(f"expected a header object in {path!r}", file=sys.stderr)
             return 2
@@ -81,14 +83,40 @@ def main() -> int:
                 tensors.append((name, fields, path, 8 + n))
 
     out_header, off = {}, 0
-    for name, meta, _, _ in tensors:
-        start, end = meta["data_offsets"]
+    for name, meta, path, _ in tensors:
+        offsets = meta.get("data_offsets")
+        if not (isinstance(offsets, list) and len(offsets) == 2
+                and all(type(v) is int for v in offsets) and 0 <= offsets[0] <= offsets[1]):
+            print(f"invalid data_offsets for tensor {name!r} in {path!r}", file=sys.stderr)
+            return 2
+        start, end = offsets
+        data_size, ranges = layouts[path]
+        if end > data_size:
+            print(f"truncated shard: {path!r} (tensor {name!r} data_offsets)", file=sys.stderr)
+            return 2
+        ranges.append((start, end, name))
         out_header[name] = {
             "dtype": meta["dtype"],
             "shape": meta["shape"],
             "data_offsets": [off, off + end - start],
         }
         off += end - start
+
+    # Validate in byte order without changing the order used to write the merge.
+    # Sorting by end as well puts empty tensors before data at the same offset.
+    for path, (data_size, ranges) in layouts.items():
+        ranges.sort()
+        cursor = 0
+        for start, end, name in ranges:
+            if start != cursor:
+                print(f"invalid data_offsets for tensor {name!r} in {path!r}: "
+                      f"expected start {cursor}, got {start}", file=sys.stderr)
+                return 2
+            cursor = end
+        if cursor != data_size:
+            print(f"data_offsets do not cover the full payload in {path!r}", file=sys.stderr)
+            return 2
+
     hb = json.dumps(out_header).encode()
     hb += b" " * ((8 - len(hb) % 8) % 8)
 
