@@ -4280,6 +4280,14 @@ gpu_prefill_batch:
     mov     r8d, 0x34444000
     mov     r9d, 0x00400030
     mov     r10d, 0x00228001
+%ifdef SASS_SM120
+%ifdef KV_TILE_AHEAD
+    cmp     dword [kv_fp16], 0
+    je      .pgqa_q8_hmma_ready
+    mov     r10d, 0x0022a001           ; DW20: 160 registers for the staged tile
+.pgqa_q8_hmma_ready:
+%endif
+%endif
     call    patch_qmd_kernel
     jmp     .p_next
 
@@ -4302,6 +4310,14 @@ gpu_prefill_batch:
     mov     r8d, 0x34444000
     mov     r9d, 0x00400030
     mov     r10d, 0x00228001
+%ifdef SASS_SM120
+%ifdef KV_TILE_AHEAD
+    cmp     dword [kv_fp16], 0
+    je      .pgqa_f16_hmma_ready
+    mov     r10d, 0x0022a001           ; DW20: 160 registers for the staged tile
+.pgqa_f16_hmma_ready:
+%endif
+%endif
     call    patch_qmd_kernel
 
 .p_next:

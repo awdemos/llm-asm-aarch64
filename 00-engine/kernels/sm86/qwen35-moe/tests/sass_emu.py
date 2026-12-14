@@ -496,6 +496,15 @@ class Cta:
         if len(o) > 5 and o[5] not in ("!PT", "PT"):
             raise NotImplementedError(ins.text)
 
+    def op_I2IP(self, w, m, o, g, mask, ins):
+        if m != ["S8", "S32", "SAT"] or o[3] != "RZ":
+            raise NotImplementedError(ins.text)
+
+        def byte(r):
+            return np.clip(self.src(w, r).view(np.int32), -128, 127).astype(U32) & 255
+
+        self.setr(w, o[0], byte(o[2]) | (byte(o[1]) << 8), g)
+
     def op_PRMT(self, w, m, o, g, mask, ins):
         a = self.src(w, o[1]).astype(np.uint64)
         sel = self.src(w, o[2]).astype(np.uint64)

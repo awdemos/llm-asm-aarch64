@@ -3059,6 +3059,27 @@ k_causal_gqa_batch:
 ; (R0..R15, bar 1) issue together. R0..R15 hold only per-iteration LDSM/HMMA values and
 ; the epilogue re-reads its inputs, so they are free at the top of the loop.
 ;   Requires P0 as for HMMA_LOAD_KV_TILE. Clobbers R0..R15, R40..R55.
+%ifdef SASS_SM120
+%ifdef KV_TILE_AHEAD
+; Private staging bank R128..159. P0 guards every 16-byte transaction,
+; including the speculative iteration beyond the last causal tile.
+%macro HMMA_FETCH_NEXT 0
+    %assign _i 0
+    %rep 4
+        S_LDG_E_128 (128+4*_i),R32,(64*_i),CTRL_WR(0,1),PRED_P0
+        S_LDG_E_128 (144+4*_i),R34,(64*_i),CTRL_WR(1,1),PRED_P0
+        %assign _i _i+1
+    %endrep
+    %assign _i 128
+    %rep 32
+        S_MOV_I _i,0,CTRL_ALU(1),PRED_NP0
+        %assign _i _i+1
+    %endrep
+    S_NOP CTRL_ALU(6)
+%endmacro
+%endif
+%endif
+
 %macro HMMA_LOAD_KV_TILES_F16 0
     S_LDG_E_128 R40,R32,0,CTRL_WR(0,1),PRED_P0
     S_LDG_E_128 R44,R32,64,CTRL_WR(0,1),PRED_P0
@@ -3351,6 +3372,24 @@ k_causal_gqa_hmma_batch:
     ; ========================================================================
     ; MAIN KV-TILE LOOP (Bc = 16): t_base = 0, 16, ..., <= max_kv_cta
     ; ========================================================================
+%assign PIPE_KV 0
+%ifdef KV_TILE_AHEAD
+%ifdef SASS_SM120
+%assign PIPE_KV CACHE_HALF
+%endif
+%endif
+%if PIPE_KV
+    ; Prime once. Backedges arrive after the previous iteration's QK drain.
+    S_ISETP_U32_R CMP_LE, P0, R59, R29, CTRL_YLD(13)
+    HMMA_FETCH_NEXT
+    S_NOP CTRL_WAIT(3,6)
+.hmma_kv_lp:
+    %assign _i 0
+    %rep 8
+        S_STS_128 R39,(0x400*_i),(128+4*_i),CTRL_RD(5,2)
+        %assign _i _i+1
+    %endrep
+%else
 .hmma_kv_lp:
     ; P0 = (t_base + r_kv <= max_kv_cta)
     S_IADD3_R           R40, R28, R59, RZ, CTRL_ALU(6)
@@ -3370,11 +3409,19 @@ k_causal_gqa_hmma_batch:
     S_NOP               CTRL_WAIT(32, 1)
     HMMA_LOAD_KV_TILE   R34, 0x1000
 %endif
+%endif
     ; Wait bar 5 (mask=32) before advancing K/V pointers by 16*512 = 8192 bytes!
     S_IMAD_WIDE_U32_I   R32, R56, (8192 >> CACHE_HALF), R32, CTRL_WAIT(32, 1)
     S_IMAD_WIDE_U32_I   R34, R56, (8192 >> CACHE_HALF), R34, CTRL_ALU(6)
     S_BAR_SYNC          CTRL_ALU(6)                         ; publish smem_K & smem_V!
 
+%if PIPE_KV
+    ; QK uses scoreboards 2..5; overlap the next global reads on 0 and 1.
+    S_IADD3_R R40, R28, R59, RZ, CTRL_ALU(6)
+    S_IADD3_I R40, R40, 16, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R CMP_LE, P0, R40, R29, CTRL_YLD(13)
+    HMMA_FETCH_NEXT
+%endif
     ; --- 1. S = Q @ K^T ([16,128] @ [128,16] -> S0=R8..R11, S1=R12..R15): 16 HMMAs! ---
     ; Double-buffered LDSM (R0..R7 on bars 2+3, R40..R47 on bars 4+5), >=26c HMMA chain!
     S_LDSM_16_M88_4     R0,  R36, 0x000, CTRL_WR(2, 1)      ; Q[0]
@@ -3419,6 +3466,9 @@ k_causal_gqa_hmma_batch:
     S_HMMA_16816_F32    R12, R40, R46, R12, CTRL_YLD(12)
     S_NOP               CTRL_YLD(12)                        ; S0 & S1 >= 24c ready!
 
+%if PIPE_KV
+    S_NOP CTRL_WAIT(3,1) ; drain before masking and softmax reuse 0/1
+%endif
     ; --- 2. Causal Mask (skipped completely on all interior tiles where t_base+15 <= start_pos+b_base!) ---
     S_IADD3_I           R40, R28, 15, RZ, CTRL_ALU(6)       ; t_end = t_base + 15
     S_ISETP_U32_R       CMP_LE, P1, R40, R57, CTRL_YLD(13)  ; CTA-uniform!
