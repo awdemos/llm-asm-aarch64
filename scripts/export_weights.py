@@ -832,10 +832,7 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
     vocab_size = c["vocab_size"]
     tie_emb = c["tied"]
     q4_layers = quant in ("q4_0", "q4_k")
-    q4k = quant == "q4_k"
     q4_embed = embed_quant == "q4_0"
-    if (q4_layers or q4_embed) and not use_fp16:
-        raise ExportError("Q4_0 requires --scale-dtype fp16")
     if q4_embed and not tie_emb:
         raise ExportError("Q4 embedding / LM head is only valid when embeddings are tied; "
                           "an untied lm_head is always written Q8_0")
@@ -848,9 +845,12 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
             raise ExportError(f"unknown --q8-keep group {g!r} (use qkv,o,gate_up,down)")
         q4_mask &= ~groups[g]
     q4_layers = q4_mask != 0
+    q4k = q4_layers and quant == "q4_k"
+    if (q4_layers or q4_embed) and not use_fp16:
+        raise ExportError("Q4 requires --scale-dtype fp16")
     if q4_layers or q4_embed:
         version = VERSION_V4
-        need = 256 if quant == "q4_k" else 64
+        need = 256 if q4k else 64
         # only the K of actual Q4 tensors must meet the block size
         q4_ks = []
         if q4_mask & 0x07:
@@ -1021,7 +1021,8 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
 
     dt = time.time() - t0
     print(f"\nExport complete: {out_path}")
-    print(f"  Format       : .asmbin v{version} (layers={quant.upper()} mask=0x{q4_mask:02x}, "
+    layer_quant = quant if q4_layers else "q8_0"
+    print(f"  Format       : .asmbin v{version} (layers={layer_quant.upper()} mask=0x{q4_mask:02x}, "
           f"embed={embed_quant.upper()}, scale_dtype={scale_dtype}, flags=0x{flags:x})")
     print(f"  Total size   : {file_size:,} bytes ({file_size / (1024**2):.2f} MiB)")
     print(f"  off_tokenizer: {off_tokenizer:,}")
