@@ -22,7 +22,9 @@ LINUX_BINS := \
 	$(BIN)/asm-llm-gpu-os
 LINUX_BINS := $(filter-out $(addprefix $(BIN)/,$(UNPORTED_BINS)),$(LINUX_BINS))
 
-HAS_BAREMETAL := $(wildcard baremetal/drivers/$(GPU_DRIVER))
+# Only targets backed by the loader.asm/r610_rpc.asm bare-metal driver build bin/BOOTX64.EFI
+# (GB20x uses its separate bmb/m3hw/m5hw targets in baremetal/Makefile).
+HAS_BAREMETAL := $(wildcard baremetal/drivers/$(or $(GPU_DRIVER_SRC),$(GPU_DRIVER))/r610_rpc.asm)
 CORE_BINS := $(LINUX_BINS) $(if $(HAS_BAREMETAL),$(BIN)/BOOTX64.EFI)
 
 # The SASS that verify-sass checks. A target whose kernel pack has its own
