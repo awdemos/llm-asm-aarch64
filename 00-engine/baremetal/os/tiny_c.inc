@@ -5402,8 +5402,11 @@ tiny_c_exec:
     je .vm_loop
     cmp r8,TC_DATA_GUARD
     jb .fault_oob
-    lea r10,[r8+rcx]
-    cmp r10,TC_DATA_TOTAL
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    mov r10,TC_DATA_TOTAL
+    sub r10,r8
+    cmp rcx,r10
     ja .fault_oob
 .ms_lp:
     mov [r13+r8],r9b
