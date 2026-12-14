@@ -1502,7 +1502,7 @@ sample_top_p:
     mov     rdx, rax
     vaddss  xmm6, xmm6, xmm7
     vucomiss xmm6, xmm0
-    jae     .ret_rax
+    ja      .ret_rax                   ; u is in [0, kept_sum): use half-open CDF intervals
 .cf_next:
     inc     rax
     jmp     .cdf_filt
@@ -1512,17 +1512,24 @@ sample_top_p:
 
 .full_cdf:
     vxorps  xmm6, xmm6, xmm6
+    vxorps  xmm5, xmm5, xmm5
     xor     eax, eax
+    xor     edx, edx                    ; last token with positive probability
 .cdf_lp:
     cmp     rax, r14
     jae     .ret_end
-    vaddss  xmm6, xmm6, [r13 + rax*4]
+    vmovss  xmm7, [r13 + rax*4]
+    vucomiss xmm7, xmm5
+    jbe     .cdf_next
+    mov     rdx, rax
+    vaddss  xmm6, xmm6, xmm7
     vucomiss xmm6, xmm0
-    jae     .ret_rax
+    ja      .ret_rax
+.cdf_next:
     inc     rax
     jmp     .cdf_lp
 .ret_end:
-    lea     rax, [r14 - 1]
+    mov     rax, rdx                    ; rounding must not select a zero-probability tail
 .ret_rax:
     add     rsp, 40
     pop     r14
