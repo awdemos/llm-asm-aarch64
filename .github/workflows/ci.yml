@@ -59,6 +59,11 @@ jobs:
           python3 scripts/test_export.py --work build/export-test --engine build/asm-llm
       - name: Compare token IDs and check input bounds
         run: make -C 01-qwen3-inference/arm64 test
+      - name: Check optional ARM DotProd kernels and inference (QEMU max)
+        run: |
+          make -C shared/arm64 DOTPROD=1 test
+          make -C 01-qwen3-inference/arm64 DOTPROD=1 test
+          aarch64-linux-gnu-objdump -d 01-qwen3-inference/arm64/build/dotprod/asm-llm | grep -w sdot
 
   arm64-baremetal:
     name: Phase 2 ARMv8-A bare-metal token parity (Cortex-A72, QEMU)

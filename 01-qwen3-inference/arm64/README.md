@@ -4,7 +4,7 @@ This single-threaded baseline runs greedy decoding on Q8_0 Qwen3
 `.asmbin` v1 and v2 models with tied or separate output weights.
 It takes pre-tokenized input and writes a single `GEN_TOKENS:` line to
 stderr. It stops before either model EOS token. Text tokenization,
-sampling, v3/v4 formats and optional ISA extensions are outside this target.
+sampling and v3/v4 formats are outside this target.
 
 ## Run on 64-bit Raspberry Pi OS
 
@@ -60,6 +60,24 @@ generation limit of 1–8192. The prompt length plus the limit minus one
 must fit the model context. Invalid input or a load failure exits with
 status 2. The loader maps the model read-only and sizes the KV cache
 for the requested context. Keep the model file unchanged while in use.
+
+## Optional Arm DotProd build
+
+On AArch64 Linux with `asimddp` in `/proc/cpuinfo`, use `DOTPROD=1` to
+compute the Q8_0 integer dot products with `SDOT`. The FP32 accumulation
+order stays the same for both FP16 and FP32 weight scales.
+
+```sh
+make -C shared/arm64 DOTPROD=1 test
+make -C 01-qwen3-inference/arm64 DOTPROD=1 smoke
+01-qwen3-inference/arm64/build/dotprod/asm-llm -m model.asmbin --tokens 1,2 -n 8 --print-tokens
+```
+
+The choice is made at build time. The DotProd binary will fault on CPUs
+without the extension. The default `build/asm-llm` still targets ARMv8-A
+and works on Cortex-A72. Both builds can coexist. For the x86-64 tests
+below, adding `DOTPROD=1` to the ARM64 make command selects QEMU's
+`-cpu max` instead of `-cpu cortex-a72`.
 
 ## Compare with x86-64 on Linux
 
