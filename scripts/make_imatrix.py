@@ -51,14 +51,14 @@ def main():
 
     np.seterr(over="ignore")
     seqs = calib_sequences(a.bin, a.tok_model, a.calib_dir)
-    ref = Bf16Ref(a.bf16_dir)
-    ref.stats = {}
-    ntok = 0
-    for i, s in enumerate(seqs):
-        ref.logits(s)
-        ntok += len(s)
-        print(f"  seq {i + 1}/{len(seqs)}: {len(s)} tokens", flush=True)
-    out = {k: (v / ntok).astype(np.float32) for k, v in ref.stats.items()}
+    with Bf16Ref(a.bf16_dir) as ref:
+        ref.stats = {}
+        ntok = 0
+        for i, s in enumerate(seqs):
+            ref.logits(s)
+            ntok += len(s)
+            print(f"  seq {i + 1}/{len(seqs)}: {len(s)} tokens", flush=True)
+        out = {k: (v / ntok).astype(np.float32) for k, v in ref.stats.items()}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     np.savez_compressed(a.out, ntokens=np.int64(ntok), **out)
     print(f"imatrix: {len(out)} tensors from {ntok} tokens ({len(seqs)} sequences) -> {a.out}")

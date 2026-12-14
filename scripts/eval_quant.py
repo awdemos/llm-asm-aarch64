@@ -69,7 +69,7 @@ def make_fq(kind, imatrix=None):
 
 
 class Bf16Ref:
-    """FP32 forward pass from BF16 weights. fake_quant='q4_0' / 'q8_0' replaces the 7
+    """FP32 forward pass from BF16/F16/F32 checkpoint weights. fake_quant='q4_0' / 'q8_0' replaces the 7
     projections by their quantize-dequantize image (embedding then Q8_0), so the
     asm engine can be checked against exactly the weights it runs."""
 
@@ -78,9 +78,16 @@ class Bf16Ref:
         self.stats = None  # dict -> accumulate sum(x^2) per input channel of every projection group
         with open(os.path.join(model_dir, "config.json")) as f:
             self.cfg = json.load(f)
-        self.path = os.path.join(model_dir, "model.safetensors")
-        self.hdr, self.off = ew.load_safetensors_header(self.path)
-        self.mm = np.memmap(self.path, dtype=np.uint8, mode="r")
+        self.checkpoint = ew.Checkpoint(model_dir)
+
+    def close(self):
+        self.checkpoint.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     def _acc(self, key, x):
         if self.stats is not None:
@@ -88,23 +95,18 @@ class Bf16Ref:
             self.stats[key] = self.stats.get(key, 0.0) + np.sum(x * x, axis=0)
 
     def t(self, name):
-        meta = self.hdr[name]
-        s, e = meta["data_offsets"]
-        assert meta["dtype"] == "BF16"
-        u16 = np.frombuffer(self.mm[self.off + s : self.off + e], dtype=np.uint16)
-        return u16.reshape(meta["shape"])
-
-    @staticmethod
-    def f32(u16):
-        return (u16.astype(np.uint32) << 16).view(np.float32)
+        return self.checkpoint.read_f32(name)
 
     def logits(self, tokens):
         c = self.cfg
         D, H, KV, hd = c["hidden_size"], c["num_attention_heads"], c["num_key_value_heads"], c["head_dim"]
         eps, theta = c["rms_norm_eps"], c["rope_theta"]
         N = len(tokens)
-        emb = self.t("model.embed_tokens.weight")
-        h = self.f32(emb[np.asarray(tokens)])  # [N, D]
+        embed_name = "model.embed_tokens.weight"
+        token_ids, inverse = np.unique(tokens, return_inverse=True)
+        emb = np.concatenate([self.checkpoint.read_rows_f32(embed_name, int(t), int(t) + 1)
+                              for t in token_ids], axis=0)
+        h = emb[inverse]  # [N, D]; only read the embedding rows used by this sequence
         if self.fq:
             h = _fq_q8(h)
 
@@ -123,7 +125,7 @@ class Bf16Ref:
         for l in range(c["num_hidden_layers"]):
             p = f"model.layers.{l}"
             def W(n, p=p):
-                w = self.f32(self.t(f"{p}.{n}.weight"))
+                w = self.t(f"{p}.{n}.weight")
                 return self.fq(w, f"{p}.{n}") if (self.fq and w.ndim == 2) else w
             xn = rms(h, W("input_layernorm"))
             self._acc(f"{l}.qkv", xn)
@@ -148,11 +150,12 @@ class Bf16Ref:
             act = (gt / (1.0 + np.exp(-gt))) * up
             self._acc(f"{l}.down", act)
             h = h + act @ W("mlp.down_proj").T
-        h = rms(h, self.f32(self.t("model.norm.weight")))
-        V = emb.shape[0]
+        h = rms(h, self.t("model.norm.weight"))
+        V = self.checkpoint.shape(embed_name)[0]
+        head = "model.embed_tokens.weight" if c.get("tie_word_embeddings", True) else "lm_head.weight"
         out = np.empty((N, V), dtype=np.float32)
         for r in range(0, V, 16384):
-            e = self.f32(emb[r : r + 16384])
+            e = self.checkpoint.read_rows_f32(head, r, min(r + 16384, V))
             out[:, r : r + 16384] = h @ (_fq_q8(e) if self.fq else e).T
         return out
 
@@ -198,51 +201,51 @@ def main():
     a = ap.parse_args()
 
     np.seterr(over="ignore")
-    ref = Bf16Ref(a.bf16_dir, a.ref_fake_quant, a.ref_imatrix)
-    vocab = ref.cfg["vocab_size"]
-    names = ["bf16-ref"] + [os.path.basename(m) for m in a.models]
-    tot = {n: {"nll": 0.0, "kl_ref": 0.0, "top1_ref": 0, "kl_first": 0.0, "top1_first": 0} for n in names}
-    npred = 0
-    per_text = []
-    for tf in a.texts:
-        text = open(tf, encoding="utf-8").read()
-        toks = tokenize(a.bin, a.models[0], text)
-        tgt = np.asarray(toks[1:])
-        lps = {"bf16-ref": log_softmax(ref.logits(toks))[:-1]}
-        for m in a.models:
-            lps[os.path.basename(m)] = log_softmax(asm_logits(a.bin, m, toks, a.threads, vocab))[:-1]
-        n = len(tgt)
-        npred += n
-        lr = lps["bf16-ref"]
-        pr = np.exp(lr)
-        first = lps[names[1]]
-        pf = np.exp(first)
-        row = {"text": os.path.basename(tf), "tokens": len(toks)}
-        for nm in names:
-            lp = lps[nm]
-            nll = -lp[np.arange(n), tgt].sum()
-            kl = (pr * (lr - lp)).sum()
-            t1 = int((lp.argmax(1) == lr.argmax(1)).sum())
-            klf = (pf * (first - lp)).sum()
-            t1f = int((lp.argmax(1) == first.argmax(1)).sum())
-            for k, v in (("nll", nll), ("kl_ref", kl), ("top1_ref", t1), ("kl_first", klf), ("top1_first", t1f)):
-                tot[nm][k] += v
-            row[nm] = {"ppl": float(np.exp(nll / n)), "kl_ref": float(kl / n), "top1_ref": t1 / n}
-        per_text.append(row)
-        print(f"{row['text']}: {len(toks)} tokens  " + "  ".join(f"{nm}: ppl {row[nm]['ppl']:.3f}" for nm in names), flush=True)
+    with Bf16Ref(a.bf16_dir, a.ref_fake_quant, a.ref_imatrix) as ref:
+        vocab = ref.cfg["vocab_size"]
+        names = ["bf16-ref"] + [os.path.basename(m) for m in a.models]
+        tot = {n: {"nll": 0.0, "kl_ref": 0.0, "top1_ref": 0, "kl_first": 0.0, "top1_first": 0} for n in names}
+        npred = 0
+        per_text = []
+        for tf in a.texts:
+            text = open(tf, encoding="utf-8").read()
+            toks = tokenize(a.bin, a.models[0], text)
+            tgt = np.asarray(toks[1:])
+            lps = {"bf16-ref": log_softmax(ref.logits(toks))[:-1]}
+            for m in a.models:
+                lps[os.path.basename(m)] = log_softmax(asm_logits(a.bin, m, toks, a.threads, vocab))[:-1]
+            n = len(tgt)
+            npred += n
+            lr = lps["bf16-ref"]
+            pr = np.exp(lr)
+            first = lps[names[1]]
+            pf = np.exp(first)
+            row = {"text": os.path.basename(tf), "tokens": len(toks)}
+            for nm in names:
+                lp = lps[nm]
+                nll = -lp[np.arange(n), tgt].sum()
+                kl = (pr * (lr - lp)).sum()
+                t1 = int((lp.argmax(1) == lr.argmax(1)).sum())
+                klf = (pf * (first - lp)).sum()
+                t1f = int((lp.argmax(1) == first.argmax(1)).sum())
+                for k, v in (("nll", nll), ("kl_ref", kl), ("top1_ref", t1), ("kl_first", klf), ("top1_first", t1f)):
+                    tot[nm][k] += v
+                row[nm] = {"ppl": float(np.exp(nll / n)), "kl_ref": float(kl / n), "top1_ref": t1 / n}
+            per_text.append(row)
+            print(f"{row['text']}: {len(toks)} tokens  " + "  ".join(f"{nm}: ppl {row[nm]['ppl']:.3f}" for nm in names), flush=True)
 
-    print(f"\nAll texts: {npred} next-token predictions")
-    print(f"{'model':36s} {'ppl':>8s} {'KL(ref||m)':>11s} {'top1=ref':>9s} {'KL(' + names[1][:10] + '||m)':>22s} {'top1=' + names[1][:10]:>16s}")
-    summary = {}
-    for nm in names:
-        t = tot[nm]
-        s = {"ppl": float(np.exp(t["nll"] / npred)), "kl_ref": t["kl_ref"] / npred, "top1_ref": t["top1_ref"] / npred,
-             "kl_first": t["kl_first"] / npred, "top1_first": t["top1_first"] / npred}
-        summary[nm] = s
-        print(f"{nm:36s} {s['ppl']:8.3f} {s['kl_ref']:11.5f} {100 * s['top1_ref']:8.2f}% {s['kl_first']:22.5f} {100 * s['top1_first']:15.2f}%")
-    if a.json:
-        with open(a.json, "w") as f:
-            json.dump({"summary": summary, "per_text": per_text, "predictions": npred}, f, indent=1)
+        print(f"\nAll texts: {npred} next-token predictions")
+        print(f"{'model':36s} {'ppl':>8s} {'KL(ref||m)':>11s} {'top1=ref':>9s} {'KL(' + names[1][:10] + '||m)':>22s} {'top1=' + names[1][:10]:>16s}")
+        summary = {}
+        for nm in names:
+            t = tot[nm]
+            s = {"ppl": float(np.exp(t["nll"] / npred)), "kl_ref": t["kl_ref"] / npred, "top1_ref": t["top1_ref"] / npred,
+                 "kl_first": t["kl_first"] / npred, "top1_first": t["top1_first"] / npred}
+            summary[nm] = s
+            print(f"{nm:36s} {s['ppl']:8.3f} {s['kl_ref']:11.5f} {100 * s['top1_ref']:8.2f}% {s['kl_first']:22.5f} {100 * s['top1_first']:15.2f}%")
+        if a.json:
+            with open(a.json, "w") as f:
+                json.dump({"summary": summary, "per_text": per_text, "predictions": npred}, f, indent=1)
 
 
 if __name__ == "__main__":
