@@ -575,7 +575,20 @@ def test_sandbox_safety():
     # 5. Infinite recursion stack overflow trap
     rc, out, _ = run_c("int f(int x) { return f(x + 1); } int main() { return f(0); }")
     assert rc == 3 and "VM_FAULT=4:" in out, f"Expected stack overflow fault: rc={rc} {out}"
-    print("PASS Sandbox safety (infinite loop, div-by-zero, OOB array, NULL deref, stack overflow)")
+
+    # 6. INT64_MIN / -1 and % -1 must not raise hardware #DE (SIGFPE) at runtime or compile time
+    rc, out, err = run_c("int main() { return ((1 << 30) * (1 << 30) * -8) / -1; }")
+    assert rc == 0 and main_ret(out) == -(1 << 63), f"VM INT64_MIN / -1 failed: rc={rc} {out} {err}"
+
+    rc, out, err = run_c("int main() { return ((1 << 30) * (1 << 30) * -8) % -1; }")
+    assert rc == 0 and main_ret(out) == 0, f"VM INT64_MIN % -1 failed: rc={rc} {out} {err}"
+
+    rc, out, err = run_c("#define X (((1 << 63) / -1) >> 62)\nint main() { return X; }")
+    assert rc == 0 and main_ret(out) == -2, f"#define INT64_MIN / -1 failed: rc={rc} {out} {err}"
+
+    rc, out, err = run_c("int g = ((1 << 63) / -1) >> 62;\nint m = (1 << 63) % -1;\nint main() { return g + m; }")
+    assert rc == 0 and main_ret(out) == -2, f"const INT64_MIN /,-1 failed: rc={rc} {out} {err}"
+    print("PASS Sandbox safety (infinite loop, div-by-zero, INT64_MIN/-1, OOB array, NULL deref, stack overflow)")
 
 
 if __name__ == "__main__":
