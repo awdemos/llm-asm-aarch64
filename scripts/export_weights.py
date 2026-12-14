@@ -87,6 +87,7 @@ scripts/ASMBIN_V3.md. Every tensor start is 64-byte aligned. Descriptor slot tab
 """
 
 import argparse
+from contextlib import closing
 import glob
 import json
 import os
@@ -1093,7 +1094,7 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
     tok_blob = build_tokenizer_blob(tok_path, vocab_size, tok_cfg)
     tids = tokenizer_ids(tok_path, tok_cfg) if is35 else None
 
-    with atomic_output(out_path) as out:
+    with closing(ck), atomic_output(out_path) as out:
         def T(name, r0=0, r1=None):
             return ck.read_rows_f32(pre + name, r0, ck.shape(pre + name)[0] if r1 is None else r1)
 
@@ -1105,22 +1106,27 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
             return off
 
         def put_q8(mats, K, slot=None):
-            """Quantize and write [M_i, K] matrices back to back (rows chunked: bounded memory), Q4_0 when slot is
-            in q4_slots. Returns start offset."""
+            """Stream tensor row ranges back to back, without padding between matrices."""
             off = pad64(out)
-            for m in mats:
-                assert m.ndim == 2 and m.shape[1] == K and K % 32 == 0 and K <= MAX_K_V3, m.shape
-                for r in range(0, m.shape[0], 8192):
-                    if slot in q4_slots:
-                        out.write(quantize_matrix_q4_0_row_split(m[r:r + 8192], search=q4_search))
-                    else:
-                        out.write(quantize_matrix_q8_0_row_split(m[r:r + 8192], scale_dtype=scale_dtype))
+            assert K % 32 == 0 and K <= MAX_K_V3, K
+            step = max(1, CHUNK_ELEMS // K)
+            for name, ranges in mats:
+                assert ck.shape(name)[1] == K, ck.shape(name)
+                for start, end in ranges:
+                    for r in range(start, end, step):
+                        m = ck.read_rows_f32(name, r, min(r + step, end))
+                        if slot in q4_slots:
+                            out.write(quantize_matrix_q4_0_row_split(m, search=q4_search))
+                        else:
+                            out.write(quantize_matrix_q8_0_row_split(m, scale_dtype=scale_dtype))
+                        del m
             return off
 
-        def q8_tensor(name, shape):
-            m = T(name)
-            assert m.shape == shape, f"{name}: got {m.shape}, expected {shape}"
-            return m
+        def q8_tensor(name, shape, ranges=None):
+            name = pre + name
+            actual = ck.shape(name)
+            assert actual == shape, f"{name}: got {actual}, expected {shape}"
+            return name, ranges if ranges is not None else [(0, shape[0])]
 
         # Reserve header
         out.write(b"\x00" * HEADER_SIZE_V3)
@@ -1135,18 +1141,21 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
 
         # 2. Embeddings (tied with lm_head), streamed in row chunks
         off_embed = pad64(out)
-        ename = "embed_tokens.weight"
-        assert ck.shape(pre + ename) == (vocab_size, dim), f"Unexpected embed shape {ck.shape(pre + ename)}"
-        if "lm_head.weight" in ck and tie_emb:
-            emb = T(ename)
-            lmh = ck.read_f32("lm_head.weight")
-            max_diff = float(np.max(np.abs(emb - lmh)))
+        ename = pre + "embed_tokens.weight"
+        tied_check = "lm_head.weight" if tie_emb and "lm_head.weight" in ck else None
+        if tied_check is not None and ck.shape(tied_check) != (vocab_size, dim):
+            raise ExportError(f"{tied_check}: got {ck.shape(tied_check)}, expected {(vocab_size, dim)}")
+        if tied_check is not None:
+            step = max(1, CHUNK_ELEMS // dim)
+            max_diff = 0.0
+            for r in range(0, vocab_size, step):
+                end = min(r + step, vocab_size)
+                diff = np.max(np.abs(ck.read_rows_f32(ename, r, end) - ck.read_rows_f32(tied_check, r, end)))
+                max_diff = float(np.maximum(max_diff, diff))
             assert max_diff == 0.0, f"tie_word_embeddings=True but diff={max_diff}"
             print("Verified embed_tokens == lm_head exact (max_diff=0.0)")
-            del emb, lmh
         print(f"Quantizing embed_tokens ({vocab_size}, {dim}) -> Q8_0 (scale_dtype={scale_dtype}, v{version})...")
-        for r in range(0, vocab_size, 8192):
-            out.write(quantize_matrix_q8_0_row_split(T(ename, r, min(r + 8192, vocab_size)), scale_dtype=scale_dtype))
+        write_q8_matrix(out, ck, ename, (vocab_size, dim), scale_dtype)
         off_lm_head = 0
         if not tie_emb:  # untied (e.g. Qwen3.8-27B): Q8_0 [vocab, dim] at header offset 112
             off_lm_head = pad64(out)
@@ -1182,10 +1191,13 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
                 ltype = LAYER_TYPE_LINEAR_ATTN
             s[1] = put_f32(T(p + "post_attention_layernorm.weight") + one_pw, (dim,))
             if not lin:
-                q = q8_tensor(a + "q_proj.weight", (n_heads * head_dim * (2 if gate else 1), dim))
+                q_shape = (n_heads * head_dim * (2 if gate else 1), dim)
+                q = q8_tensor(a + "q_proj.weight", q_shape)
                 if gate:  # HF per-head interleave [q_h(256) | gate_h(256)] -> [all q rows | all gate rows]
-                    q = q.reshape(n_heads, 2, head_dim, dim)
-                    q, g = q[:, 0].reshape(-1, dim), q[:, 1].reshape(-1, dim)
+                    q = q8_tensor(a + "q_proj.weight", q_shape,
+                                  [(h * 2 * head_dim, (h * 2 + 1) * head_dim) for h in range(n_heads)])
+                    g = q8_tensor(a + "q_proj.weight", q_shape,
+                                  [((h * 2 + 1) * head_dim, (h * 2 + 2) * head_dim) for h in range(n_heads)])
                 k = q8_tensor(a + "k_proj.weight", (n_kv_heads * head_dim, dim))
                 v = q8_tensor(a + "v_proj.weight", (n_kv_heads * head_dim, dim))
                 s[2] = put_q8([q, k, v] + ([g] if gate else []), dim, 2)
@@ -1270,8 +1282,6 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
         assert len(header) == HEADER_SIZE_V3
         out.seek(0)
         out.write(header)
-    ck.close()
-
     dt = time.time() - t0
     print(f"\nExport complete: {out_path}")
     print(f"  Format       : .asmbin v{version} (scale_dtype={scale_dtype}, flags=0x{flags:x}, "
