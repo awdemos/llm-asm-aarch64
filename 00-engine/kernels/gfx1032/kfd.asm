@@ -274,15 +274,22 @@ kfd_init:
     xor     edx, edx
     div     rcx
     mov     [g_kfd + KFD_CU_NUM], eax
-    ; gfx10.3 (RDNA2: gfx1030..gfx1036, version 100300..100399) only. Every
-    ; caller uploads gfx10.3 encodings with RSRC1_GFX10 descriptors; RDNA1
-    ; and RDNA3+ (gfx1100 = 110000) would fault or hang on them, so refuse
-    ; the node here, before any queue exists.
+    ; Accept RDNA2 (gfx1030..gfx1036, 100300..100399) and, when built with
+    ; -DGFX1100, RDNA3 (gfx1100, 110000..110099). Callers upload encodings
+    ; with RSRC1_GFX10 (RDNA2) or RSRC1_GFX11 (RDNA3) descriptors respectively.
     mov     r13d, 3
     mov     eax, [g_kfd + KFD_GFXV]
+%ifdef GFX1100
+    ; RDNA3: check 110000..110099
+    sub     eax, 110000
+    cmp     eax, 100
+    jae     .fail
+%else
+    ; RDNA2: check 100300..100399
     sub     eax, 100300
     cmp     eax, 100
     jae     .fail
+%endif
 
     mov     eax, ebx
     lea     rsi, [sfx_mem]

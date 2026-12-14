@@ -13,7 +13,11 @@ bits 64
 default rel
 
 %include "kfd_consts.inc"
+%ifdef GFX1100
+%include "rdna3.inc"
+%else
 %include "rdna2.inc"
+%endif
 
 extern g_kfd, kfd_init, kfd_alloc, kfd_dispatch, kfd_wait, kfd_puts, kfd_putu, kfd_now_ns
 
@@ -26,7 +30,11 @@ extern g_kfd, kfd_init, kfd_alloc, kfd_dispatch, kfd_wait, kfd_puts, kfd_putu, k
 %define CODE_BYTES  0x5000
 
 section .rodata
+%ifdef GFX1100
+msg_banner: db "=== llm.asm RDNA3 GEMV Q4_K / Q6_K / Q5_K / IQ4_XS (hand-assembled) ===", 10, 0
+%else
 msg_banner: db "=== llm.asm RDNA2 GEMV Q4_K / Q6_K / Q5_K / IQ4_XS (hand-assembled) ===", 10, 0
+%endif
 msg_fail:   db "[FAIL] step ", 0
 msg_bad:    db "[FAIL] mismatch row=", 0
 msg_got:    db " gpu*1e3=", 0

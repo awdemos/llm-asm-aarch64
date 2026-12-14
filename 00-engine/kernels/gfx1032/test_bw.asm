@@ -13,7 +13,11 @@ bits 64
 default rel
 
 %include "kfd_consts.inc"
+%ifdef GFX1100
+%include "rdna3.inc"
+%else
 %include "rdna2.inc"
+%endif
 
 extern g_kfd
 extern kfd_init
@@ -24,14 +28,24 @@ extern kfd_puts
 extern kfd_putu
 extern kfd_now_ns
 
-%define GRID        (28 * 1024)             ; work-items
+%ifndef GFX1100
+  %define GRID        (28 * 1024)             ; work-items (RX 6600: 32 CU)
+  %define LOADS       4                       ; loads per iteration
+%else
+  %define GRID        (96 * 4 * 256)          ; work-items (RX 7900 XTX: 96 CU, 4 WG/CU)
+  %define LOADS       8                       ; loads per iteration (higher MLP)
+%endif
 %define STRIDE      (GRID * 16)             ; bytes per load step across the grid
 %define ITERS       128
-%define BUF_BYTES   (ITERS * 4 * STRIDE)    ; 234,881,024 B
+%define BUF_BYTES   (ITERS * LOADS * STRIDE)
 %define REPS        5
 
 section .rodata
+%ifdef GFX1100
+msg_banner: db "=== llm.asm RDNA3 bandwidth: VRAM vs GTT vs USERPTR (hand-assembled bw_kernel) ===", 10, 0
+%else
 msg_banner: db "=== llm.asm RDNA2 bandwidth: VRAM vs GTT vs USERPTR (hand-assembled bw_kernel) ===", 10, 0
+%endif
 msg_fail:   db "[FAIL] step ", 0
 msg_vram:   db "VRAM     ", 0
 msg_gtt:    db "GTT      ", 0

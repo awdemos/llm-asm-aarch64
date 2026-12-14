@@ -12,7 +12,11 @@ bits 64
 default rel
 
 %include "kfd_consts.inc"
+%ifdef GFX1100
+%include "rdna3.inc"
+%else
 %include "rdna2.inc"
+%endif
 
 extern g_kfd
 extern kfd_init
@@ -27,7 +31,11 @@ extern kfd_now_ns
 %define CHECK_EDGE  256
 
 section .rodata
+%ifdef GFX1100
+msg_banner: db "=== llm.asm RDNA3 GEMV Q8_0 (hand-assembled gemv_q8_kernel) ===", 10, 0
+%else
 msg_banner: db "=== llm.asm RDNA2 GEMV Q8_0 (hand-assembled gemv_q8_kernel) ===", 10, 0
+%endif
 msg_fail:   db "[FAIL] step ", 0
 msg_bad:    db "[FAIL] mismatch row=", 0
 msg_got:    db " gpu*1e3=", 0
