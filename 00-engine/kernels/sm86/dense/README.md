@@ -147,6 +147,15 @@ nvdisasm -b SM86 build/kernels.bin > /dev/null
 
 Use `--raw` for a preformatted prompt, `--think` to leave reasoning enabled, and `--tokens` for prompt and generated IDs. `--bench-pp N -n 0` times N synthetic input tokens. `--bench-pp 1 --bench-tg N` times N decode forwards independently of EOS. `--gpu N` selects the physical device.
 
+### SM120 decode RMSNorm and Q8_1
+
+Use `make SASS_DEFINES="-DSASS_SM120 -DRMS_PACK_1024"` for the 1024-wide
+decode path with 16-byte aligned norm weights. A block of 256 threads keeps
+four inputs per thread through normalization and quantization. Other widths
+and unaligned weights use the generic kernel. Run `make test-rms-pack` with
+NumPy and nvdisasm to compare the FP32 output, packed bytes and scales
+against that kernel without a GPU.
+
 ### Host CPUs without AVX
 
 The host code uses AVX2 and F16C by default. `make SSE2=1` builds it for the x86-64 baseline instead, for older hosts such as Westmere-EP Xeons. The GPU kernels are unchanged, and the weights it stages for the GPU are byte-identical to the default build's. So far the SSE2 build has been run only under emulation (qemu-user with a Westmere CPU model), not on a physical pre-AVX host with a GPU.

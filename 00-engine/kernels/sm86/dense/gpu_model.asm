@@ -26,6 +26,9 @@ extern k_gemm_q4_k_hmma_sm86, k_gemm_q6_k_hmma_sm86
 extern k_gemm_q4_k_hmma_64x128, k_gemm_q6_k_hmma_64x128
 %ifdef SASS_SM120
 extern k_gemm_q4_k_hmma_sk, k_gemm_q6_k_hmma_sk
+%ifdef RMS_PACK_1024
+extern k_rmsnorm_q8_1_pack
+%endif
 %endif
 extern k_swiglu_batch_outf16
 extern k_quant_q8_1_vec, k_rmsnorm_q8_1
@@ -2287,6 +2290,17 @@ gpu_model_init:
     add     edx, 1023
     shr     edx, 10
     mov     rcx, 1024
+%ifdef SASS_SM120
+%ifdef RMS_PACK_1024
+    cmp     dword [rbx + CTX_DIM], 1024
+    jne     %%generic
+    test    qword %1, 15
+    jnz     %%generic
+    lea     rsi, [rel k_rmsnorm_q8_1_pack]
+    mov     ecx, 256
+%%generic:
+%endif
+%endif
     mov     r8d, 40
     mov     r9d, 0x400
     call    alloc_qmd_slot

@@ -163,5 +163,15 @@ test-splitk: $(BUILD)/nvrm.o $(BUILD)/kernels_sm86.o $(BUILD)/syscalls.o | $(BUI
 	$(LD) $(LDFLAGS) -o $(BUILD)/test_splitk $(BUILD)/nvrm.o $(BUILD)/kernels_sm86.o $(BUILD)/syscalls.o $(BUILD)/test_splitk.o
 	$(BUILD)/test_splitk $(GPU)
 
+# Offline SM120 decode comparison (NumPy and nvdisasm, no GPU).
+.PHONY: test-rms-pack
+test-rms-pack: pack_dir = $(BUILD)/rms-pack
+test-rms-pack:
+	$(MAKE) BUILD=$(pack_dir) SASS_DEFINES="-DSASS_SM120 -DRMS_PACK_1024" all
+	objcopy -O binary -j .rodata $(pack_dir)/kernels_sm86.o $(pack_dir)/k.bin
+	nvdisasm -b SM120 -raw $(pack_dir)/k.bin > $(pack_dir)/k.dis
+	nm -n $(pack_dir)/kernels_sm86.o > $(pack_dir)/k.nm
+	python3 -B check_rms_pack.py $(pack_dir)/k.dis $(pack_dir)/k.nm
+
 clean:
 	rm -rf $(BUILD)
