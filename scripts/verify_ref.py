@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Independent Python/NumPy reference implementation for .asmbin Qwen3-0.6B (Q8_0)
+Independent Python/NumPy reference implementation for dense .asmbin Qwen3 (Q8_0)
 plus verification harness against:
   1. Original PyTorch BF16/FP32 Qwen3-0.6B (--compare-pt)
   2. Pure x86-64 assembly binary asm-llm (--compare-asm)
@@ -59,6 +59,7 @@ class AsmBinModel:
             self.off_final_norm,
             self.file_size,
         ) = hdr
+        self.off_lm_head = struct.unpack_from("<Q", self.buf, 112)[0]
 
         self.fp16_scales = bool(self.flags & 4) or (self.version >= 2)
         self.scale_bytes = 2 if self.fp16_scales else 4
@@ -69,7 +70,7 @@ class AsmBinModel:
 
     def close(self):
         self.layers.clear()
-        for attr in ("emb_q", "emb_s", "final_norm", "byte_to_tok", "tok_offsets", "ht", "ht_keys", "ht_merged", "ht_rank"):
+        for attr in ("emb_q", "emb_s", "lm_q", "lm_s", "final_norm", "byte_to_tok", "tok_offsets", "ht", "ht_keys", "ht_merged", "ht_rank"):
             if hasattr(self, attr):
                 delattr(self, attr)
         self.buf.release()
@@ -106,6 +107,10 @@ class AsmBinModel:
 
     def _load_weights(self):
         self.emb_q, self.emb_s = self._view_q8_0(self.off_embed, self.vocab_size, self.dim)
+        if self.flags & 1:
+            self.lm_q, self.lm_s = self.emb_q, self.emb_s
+        else:
+            self.lm_q, self.lm_s = self._view_q8_0(self.off_lm_head, self.vocab_size, self.dim)
         self.final_norm = np.frombuffer(self.buf, dtype="<f4", count=self.dim, offset=self.off_final_norm)
         self.layers = []
         for l in range(self.n_layers):
@@ -271,7 +276,7 @@ class AsmBinModel:
         if not compute_logits:
             return None
         x = self.rmsnorm(x, self.final_norm, self.rms_norm_eps)
-        return self.matvec_q8_f32(self.emb_q, self.emb_s, x)
+        return self.matvec_q8_f32(self.lm_q, self.lm_s, x)
 
     def generate_greedy(self, prompt_ids: list[int], max_new_tokens: int = 64):
         max_len = len(prompt_ids) + max_new_tokens + 4
