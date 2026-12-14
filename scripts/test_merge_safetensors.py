@@ -68,6 +68,29 @@ class MergeSafetensorsTests(unittest.TestCase):
                         self.assertEqual([path.read_bytes() for path in inputs], originals)
                         self.assertEqual(set(Path(tmp).iterdir()), entries)
 
+    def test_rejects_duplicate_tensor_fields_without_replacing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output = Path(tmp) / "shard", Path(tmp) / "out"
+            # Both occurrences are valid on their own, even when the values agree.
+            for field, value in (("data_offsets", "[0,1]"), ("dtype", '"I8"'), ("shape", "[]")):
+                header = ('{"x":{"%s":%s,"dtype":"U8","shape":[1],"data_offsets":[0,1]}}'
+                          % (field, value))
+                write_shard(shard, header.encode(), b"a")
+                original = shard.read_bytes()
+                for previous in (None, b"previous good output"):
+                    with self.subTest(field=field, previous=previous):
+                        if previous is None:
+                            output.unlink(missing_ok=True)
+                        else:
+                            output.write_bytes(previous)
+                        result = subprocess.run([sys.executable, SCRIPT, output, shard],
+                                                capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertIn(f"duplicate field {field!r} in tensor 'x'", result.stderr)
+                        self.assertIn(str(shard), result.stderr)
+                        self.assertEqual(output.read_bytes() if output.exists() else None, previous)
+                        self.assertEqual(shard.read_bytes(), original)
+
     def test_rejects_arrays_in_place_of_header_objects(self):
         with tempfile.TemporaryDirectory() as tmp:
             shard, output = Path(tmp) / "shard", Path(tmp) / "out"

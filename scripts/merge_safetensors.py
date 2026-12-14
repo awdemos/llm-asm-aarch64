@@ -70,8 +70,15 @@ def main() -> int:
                 if not isinstance(meta, tuple):
                     print(f"expected an object for tensor {name!r} in {path!r}", file=sys.stderr)
                     return 2
+                fields = {}
+                for field, value in meta:
+                    if field in fields:
+                        print(f"duplicate field {field!r} in tensor {name!r} in {path!r}",
+                              file=sys.stderr)
+                        return 2
+                    fields[field] = value
                 tensor_sources[name] = path
-                tensors.append((name, dict(meta), path, 8 + n))
+                tensors.append((name, fields, path, 8 + n))
 
     out_header, off = {}, 0
     for name, meta, _, _ in tensors:
