@@ -55,6 +55,9 @@ bool surgeon_llm_is_ready(void) {
 void surgeon_set_hint(const R1ContextHint *hint) {
     if (hint && hint->magic == 0x52314854U) {
         g_hint = *hint;
+        g_hint.sym[sizeof(g_hint.sym) - 1] = '\0';
+        g_hint.contract[sizeof(g_hint.contract) - 1] = '\0';
+        g_hint.log_tail[sizeof(g_hint.log_tail) - 1] = '\0';
         g_hint_active = true;
     } else {
         g_hint_active = false;
