@@ -23,7 +23,14 @@ NVPROBE := build/nvprobe
 
 .PHONY: all qwen35-efi iso usb-img media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
+ifeq ($(SWARM_SIM),1)
+all: build/SWARM_SIM.EFI
+else
 all: build/BOOTX64.EFI build/libgpu.so
+endif
+
+build/SWARM_SIM.EFI: loader.asm $(wildcard *.inc ui/*.inc swarm/*.inc load/sha256*.inc) $(NET_DEPS) $(OS_DEPS) build/nasm.flags
+	nasm -Wall -Werror -DSWARM_SIM $(NASMFLAGS) -MD build/swarm.d -f bin $< -o $@
 
 build:
 	mkdir -p $@
@@ -650,3 +657,11 @@ m5hw-audit: m5blob $(M5SIM_SYNTH)
 	$(MAKE) $(M5HW_AUDIT_EFI) $(call M5HW_BMB_ARGS,$(M5HW_AUDIT_TAG))
 	python3 tests/bmb_audit.py 9 $(M5HW_AUDIT_EFI) --engine $(M5HW_AUDIT_LOAD) --serve-s $(M5HW_SERVE_S) \
 		--blob $(M5B)/m5_blob.bin $(M5B)/m5_blob.elf bm_qwen35_entry
+
+.PHONY: test-swarm
+build/libswarm.so: tests/native_swarm.asm $(wildcard swarm/*.inc load/sha256*.inc os/tiny_c*.inc) crc32.inc | build
+	nasm -Werror -f elf64 $< -o build/native_swarm.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_swarm.o
+
+test-swarm: build/libswarm.so
+	python3 tests/test_swarm.py

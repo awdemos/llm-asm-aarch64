@@ -262,7 +262,9 @@ k_m2_mis:   db `M2 SASS MISMATCH tid=`,0
 k_m2_got:   db ` got=`,0
 k_m2_exp:   db ` exp=`,0
 ; --- Hand-assembled NVIDIA Ampere SM86 (GA10x) SASS Smoke Kernel ---
+%ifndef SWARM_SIM
 %include "../kernels/sm86/dense/sass_sm86.inc"
+%endif
 %ifdef GPU_TARGET_AD10X
 %include "drivers/nvidia_ad10x/pci_ids.inc"
 %else
@@ -271,6 +273,7 @@ k_m2_exp:   db ` exp=`,0
 %include "hal/net_pci_ids.inc"
 %include "net/net_data.inc"
 %include "net/web_ui.inc"
+%ifndef SWARM_SIM
 align 256, db 0
 m2_sass_hello:
     S_S2R           R0, SR_TID_X, CTRL_WR(0, 1)
@@ -284,6 +287,7 @@ m2_sass_hello:
     S_END_KERNEL
 m2_sass_hello_end:
 M2_SASS_HELLO_SIZE equ (m2_sass_hello_end - m2_sass_hello)
+%endif
 %ifdef QWEN35_ENGINE
 block_io_guid: dd 0x964e5b21
     dw 0x6459,0x11d2
@@ -324,11 +328,15 @@ k_hud_degc:    db `C`,0
 k_hud_95c:     db `95C`,0
 k_hud_core:    db `CORE `,0
 k_hud_pct:     db `%`,0
+%endif
+%ifdef SELECT_HUD_MODE
 k_ax_100:      db `100`,0
 k_ax_50:       db ` 50`,0
 k_ax_0:        db `  0`,0
 k_ax_250:      db `250`,0
 k_ax_125:      db `125`,0
+%endif
+%ifdef QWEN35_ENGINE
 k_hud_gr_idle: db `GR: IDLE     |  0xC7C0 SM86 SASS  `,0
 k_hud_gr_busy: db `GR: ACTIVE   |  QMD TENSOR GRAPH  `,0
 k_hud_vram:    db `VRAM `,0
@@ -360,7 +368,7 @@ q35_engine_bin:
     incbin "qwen35/build/qwen35_bm.bin"
 q35_engine_bin_end:
 Q35_ENGINE_BIN_SIZE equ (q35_engine_bin_end - q35_engine_bin)
-%else
+%elifndef SWARM_SIM
 ; --- M3: Hand-Assembled SM86 SASS Decode Kernels (Qwen3-0.6B Q8_0) ---
 %include "drivers/nvidia_ga10x/sass_decode_sm86.inc"
 %endif

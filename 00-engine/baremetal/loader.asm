@@ -86,7 +86,12 @@ entry:
     mov rax,[rdi+8]
     call efi_call
     checked
-%ifdef QWEN35_ENGINE
+%ifdef SWARM_SIM
+    mov rdi,[volume]
+    mov rax,[rdi+16]
+    call efi_call
+    checked
+%elifdef QWEN35_ENGINE
     call load_qwen35_payloads
 %else
     call find_payload_volume
@@ -121,7 +126,12 @@ entry:
     lea rdx,[protocol]
     boot_call 320
     checked
-%ifdef QWEN35_ENGINE
+%ifdef SWARM_SIM
+%define SELECT_HUD_MODE
+%elifdef QWEN35_ENGINE
+%define SELECT_HUD_MODE
+%endif
+%ifdef SELECT_HUD_MODE
     ; Split-pane Zero-App OS needs >= 1280x800; real AMI UEFI often boots in
     ; 1024x768 or 800x600. Pick the smallest GOP mode >= 1280x800 with valid FB.
     mov r12,[protocol]                  ; EFI_GRAPHICS_OUTPUT_PROTOCOL*
@@ -322,6 +332,9 @@ entry:
     je .xhci_done
     say xhci_ready_msg
 .xhci_done:
+%ifdef SWARM_SIM
+    jmp swarm_main
+%else
 %ifndef QWEN35_ENGINE
     call net_stack_init
 %endif
@@ -331,6 +344,7 @@ entry:
     call net_stack_init
 .enter_shell:
     jmp shell
+%endif
 fail:
     push rax
     say failure
@@ -342,6 +356,7 @@ halt:
     hlt
     jmp halt
 
+%ifndef SWARM_SIM
 ; Check whether current [volume] has MODEL.DAT; if not (e.g. fast 2-disk boot),
 ; scan all EFI SimpleFileSystem handles to find the volume carrying MODEL.DAT.
 find_payload_volume:
@@ -559,6 +574,7 @@ check_model:
     ja fail
     ret
 
+%endif
 %include "crc32.inc"
 
 %include "discovery.inc"
@@ -579,6 +595,15 @@ check_model:
 %include "net/udp_dhcp.inc"
 %include "net/tcp.inc"
 %include "net/http_openai.inc"
+%ifdef SWARM_SIM
+%include "os/theme.inc"
+%include "ui/tui_hud.inc"
+%include "os/tiny_c.inc"
+%include "load/sha256.inc"
+%include "load/sha256_data.inc"
+%include "swarm/slot_tps.inc"
+%include "swarm/sim.inc"
+%else
 %include "drivers/nvidia_ga10x/r610_rpc.asm"
 %include "drivers/nvidia_ga10x/radix3.asm"
 %include "drivers/nvidia_ga10x/vbios_fwsec.asm"
@@ -598,6 +623,7 @@ check_model:
 %include "drivers/nvidia_ga10x/ga10x_m3.inc"
 %endif
 %include "tests/shared.inc"
+%endif
 align 4096, db 0
 reloc_page:
     dd data_page,12
@@ -606,10 +632,14 @@ align 4096, db 0
 data_page:
     dq PREFERRED_BASE+entry
 align 8,db 0
+%ifndef SWARM_SIM
 manifest:
 %include "build/manifest.inc"
+%endif
 %include "data.inc"
+%ifndef SWARM_SIM
 %include "build/ga102_blobs.inc"
+%endif
 align 512, db 0
 data_end:
 absolute data_end
@@ -618,5 +648,10 @@ absolute data_end
 %endmacro
 reserve_align 4096
 %include "state.inc"
+%ifdef SWARM_SIM
+os_theme: resb 96
+%include "os/tiny_c_state.inc"
+%include "swarm/slot_state.inc"
+%endif
 reserve_align 4096
 virtual_end:

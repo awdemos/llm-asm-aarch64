@@ -760,6 +760,7 @@ tui_draw_spark:
 ; ----------------------------------------------------------------------------
 ; Hardware Telemetry Probing & Sampling (GA102 BAR0 + R610 GSP-RM)
 ; ----------------------------------------------------------------------------
+%ifndef SWARM_SIM
 tui_probe_hw_info:
     push rbx
     push rcx
@@ -950,11 +951,17 @@ tui_push_gpu_sample:
     pop rbx
     ret
 
+%endif
 tui_push_tps_sample:
     push rcx
     push rdx
     push rdi
     push rsi
+%ifdef SWARM_SIM
+    call slot_sample
+    test rax,rax
+    js .skip
+%else
     mov eax,edi
     imul eax,100
     xor edx,edx
@@ -964,6 +971,7 @@ tui_push_tps_sample:
     jbe .ok
     mov eax,100
 .ok:
+%endif
     push rax
     lea rdi,[hud_tps_hist]
     lea rsi,[hud_tps_hist+1]
@@ -971,11 +979,13 @@ tui_push_tps_sample:
     rep movsb
     pop rax
     mov [hud_tps_hist+31],al
+.skip:
     pop rsi
     pop rdi
     pop rdx
     pop rcx
     ret
+%ifndef SWARM_SIM
 
 ; ----------------------------------------------------------------------------
 ; tui_draw_hud_cards() - Draws the 5 static nvtop card frames inside Right Pane
@@ -1856,3 +1866,5 @@ tui_clear_chat:
 
 tui_hud_idle_tick:
     jmp wm_idle_tick
+
+%endif

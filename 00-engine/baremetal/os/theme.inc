@@ -50,6 +50,7 @@
 %define WM_MODE_APP         2
 
 ; ----------------------------------------------------------------------------
+%ifndef SWARM_SIM
 ; os_theme_init() - Loads default dark palette into os_theme RAM table
 ; ----------------------------------------------------------------------------
 os_theme_init:
@@ -637,3 +638,4 @@ os_theme_fmt_hex:
     pop rcx
     pop rbx
     ret
+%endif

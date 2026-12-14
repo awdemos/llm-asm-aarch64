@@ -992,6 +992,7 @@ report_pat:
     call hex
     jmp nl
 
+%ifndef SWARM_SIM
 guest_test:
     mov dx,[timer_port]
     test dx,dx
@@ -1182,6 +1183,7 @@ shell:
     command c_reboot,reboot
     say unknown
     jmp shell
+%endif
 clear_screen:
     call gpu_restore_bar1_fb
     mov rdi,[fb]
@@ -1236,6 +1238,7 @@ poweroff:
 
 ; Software-only DMA rehearsal using actual preloaded image bytes. Allocate
 ; conventional frames once, copy, publish raw addresses and walk back every byte.
+%ifndef SWARM_SIM
 firmware_radix_test:
     mov r12,[payloads+16]
     add r12,[fw_ranges]
@@ -1297,3 +1300,5 @@ firmware_radix_test:
 .bad:
     xor eax,eax
     ret
+
+%endif
