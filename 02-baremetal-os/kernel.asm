@@ -1383,6 +1383,9 @@ run_inference:
     mov     dword [rsp + 4], 0          ; kv_pool_exhausted = 0
     xor     r15d, r15d                  ; n_gen = 0
     mov     rbx, [rel opt_max_tok]
+    mov     ecx, MAX_GEN_TOKENS         ; capacity of CTX_BUF_GEN
+    cmp     rbx, rcx
+    cmova   rbx, rcx
 .decode_lp:
     call    check_reboot_key            ; Ctrl-R / BREAK works mid-generation
     cmp     r15, rbx
@@ -2966,6 +2969,13 @@ parse_cmdline:
     jz      .chk_ctx
     lea     rdi, [rel cmd_val_buf]
     call    parse_u64
+    test    rax, rax
+    jnz     .max_tok_lo_ok
+    mov     eax, 1
+.max_tok_lo_ok:
+    mov     ecx, MAX_GEN_TOKENS         ; capacity of CTX_BUF_GEN
+    cmp     rax, rcx
+    cmova   rax, rcx
     mov     [rel opt_max_tok], rax
     jmp     .tok_lp
 
