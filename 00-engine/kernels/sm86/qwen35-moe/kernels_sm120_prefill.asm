@@ -1964,11 +1964,13 @@ KERNEL k_delta_gates_log_precompute
 
 ; ============================================================================
 ; k_delta_chunk_prep: one CTA per (head h, chunk c) builds the chunk record.
-; grid = (Hv, T / 32, 1), block = 128, regs = 96 (max R95), shmem = 0xAB00
+; grid = (Hv, nC, 1), block = 128, regs = 96 (max R95), shmem = 0xAB00
 ; c0[0x160] u64 sq_va ([T, Hk*128] f32, L2-normalized), 0x168 u64 sk_va,
 ; 0x170 u64 sv_va ([T, v_stride] f32), 0x178 u64 lg_va ([T, Hv] log2 g),
 ; 0x180 u64 beta_va ([T, Hv] beta_sig), 0x188 u64 rec_va, 0x190 u32 Hk (pow2),
-; 0x194 u32 Hv, 0x198 u32 v_stride, 0x19c u32 nC (T / 32)
+; 0x194 u32 Hv, 0x198 u32 v_stride, 0x19c u32 nC (WY records, excluding any C2 suffix)
+; WY_MASK_TAIL: 0x1a0 u32 T. Missing rows have Q = K = V = beta = log2 g = 0,
+; so cum_31 ends at the last real token and the extra rows add nothing to S.
 ; SMEM: Ks [32][132] f32 at 0 (V, then W staging), Qs [32][132] at 0x4200
 ; (Q_dec staging), A [32][36] at 0x8400, M [32][36] at 0x9600 (permuted
 ; columns), per-token lg, beta, cum, 2^cum, beta*2^cum, 2^(cum_31-cum) at 0xA800.
@@ -2017,6 +2019,26 @@ KERNEL k_delta_gates_log_precompute
 %endrep
 %endmacro
 
+%ifdef WY_MASK_TAIL
+%define DWY_ROW PRED_P4
+%define DWY_GATE PRED_P5
+%define DWY_EVEN PRED_P1
+%define DWY_ODD PRED_P2
+
+; R16..R19 feed the shared stores for rows that skipped LDG.
+%macro DWY_ZERO_STRIPE 0
+    S_MOV_I             R16, 0, CTRL_ALU(1)
+    S_MOV_I             R17, 0, CTRL_ALU(1)
+    S_MOV_I             R18, 0, CTRL_ALU(1)
+    S_MOV_I             R19, 0, CTRL_ALU(6)
+%endmacro
+%else
+%define DWY_ROW PRED_PT
+%define DWY_GATE PRED_P0
+%define DWY_EVEN PRED_PT
+%define DWY_ODD PRED_PT
+%endif
+
 KERNEL k_delta_chunk_prep
     S_CCTL_IVALL
     S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
@@ -2036,8 +2058,19 @@ KERNEL k_delta_chunk_prep
     S_IADD3_I           R18, R16, -1, RZ, CTRL_WAIT(7, 6)   ; Hk - 1 (S2R bars 0..2)
     S_LOP3_R            R18, R1, R18, LOP3_AND, CTRL_ALU(6) ; kh = h & (Hk - 1)
     S_SHL_I             R19, R2, 5, CTRL_ALU(6)             ; t0 = c * 32
+%ifdef WY_MASK_TAIL
+    S_MOV_C0            R30, 0x1a0, CTRL_ALU(6)
+    S_ISUB_R            R30, R30, R19, CTRL_ALU(6)
+    S_IMIN_S32_I        R30, R30, 32, CTRL_ALU(6)          ; rows in this chunk
+    S_ISETP_U32_R       CMP_LT, P5, R0, R30, CTRL_ALU(1)
+%endif
     S_SHL_I             R20, R16, 7, CTRL_ALU(6)            ; keywidth = Hk * 128
     S_SHF_R_U32_I       R21, R0, 2, CTRL_ALU(6)             ; r = tid / 4
+%ifdef WY_MASK_TAIL
+    S_ISETP_U32_R       CMP_LT, P4, R21, R30, CTRL_ALU(1)  ; tid / 4 owns the same row for Q, K and V
+    S_MOV_I             R30, 0, CTRL_ALU(1)
+    S_MOV_I             R31, 0, CTRL_ALU(1)
+%endif
     S_LOP3_I            R22, R0, 3, LOP3_AND, CTRL_ALU(6)   ; q = tid % 4
     S_IADD3_R           R23, R19, R21, RZ, CTRL_ALU(6)      ; t0 + r
     S_SHL_I             R24, R22, 5, CTRL_ALU(6)            ; q * 32
@@ -2054,34 +2087,43 @@ KERNEL k_delta_chunk_prep
 
 %assign _k 0
 %rep 8
-    S_LDG_E_128 (R32 + 4*_k), R24, (16*_k), CTRL_WR(0, 1)
+    S_LDG_E_128 (R32 + 4*_k), R24, (16*_k), CTRL_WR(0, 1), DWY_ROW
 %assign _k _k + 1
 %endrep
 %assign _k 0
 %rep 8
-    S_LDG_E_128 (R64 + 4*_k), R26, (16*_k), CTRL_WR(0, 1)
+    S_LDG_E_128 (R64 + 4*_k), R26, (16*_k), CTRL_WR(0, 1), DWY_ROW
 %assign _k _k + 1
 %endrep
-    S_LDG_E  R30, R12, 0, CTRL_WR(1, 1), PRED_P0 ; lg[t0 + tid]
-    S_LDG_E  R31, R14, 0, CTRL_WR(1, 2), PRED_P0 ; beta[t0 + tid]
+    S_LDG_E  R30, R12, 0, CTRL_WR(1, 1), DWY_GATE ; lg[t0 + tid]
+    S_LDG_E  R31, R14, 0, CTRL_WR(1, 2), DWY_GATE ; beta[t0 + tid]
 
     S_SHL_I             R3, R0, 2, CTRL_ALU(1)              ; tid * 4
     S_IMAD_I            R29, R21, 528, RZ, CTRL_ALU(6)      ; r * 528
     S_IMAD_I            R29, R22, 128, R29, CTRL_ALU(6)     ; Ks/Qs store: r*528 + q*128
     S_STS               R3, DWY_LGS, R30, CTRL_RD_WAIT(RB120(2), 2, 1), PRED_P0
     S_STS               R3, DWY_BES, R31, CTRL_RD(RB120(2), 1), PRED_P0
+%ifdef WY_MASK_TAIL
+    DWY_ZERO_STRIPE
+%endif
 %assign _k 0
 %rep 8
 %if _k == 0
-    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1)
+    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1), DWY_ROW
 %else
-    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD(RB120(2), 1)
+    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD(RB120(2), 1), DWY_ROW
+%endif
+%ifdef WY_MASK_TAIL
+    S_STS_128           R29, (DWY_KS + 16*_k), R16, CTRL_RD(RB120(2), 1), PRED_NP4
 %endif
 %assign _k _k + 1
 %endrep
 %assign _k 0
 %rep 8
-    S_STS_128           R29, (DWY_QS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1)
+    S_STS_128           R29, (DWY_QS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1), DWY_ROW
+%ifdef WY_MASK_TAIL
+    S_STS_128           R29, (DWY_QS + 16*_k), R16, CTRL_RD(RB120(2), 1), PRED_NP4
+%endif
 %assign _k _k + 1
 %endrep
     S_BAR_SYNC          CTRL_WAIT(WB120(4), 6)
@@ -2347,20 +2389,26 @@ KERNEL k_delta_chunk_prep
 %assign _k 0
 %rep 8
 %if _k == 0
-    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR_WAIT(0, 4, 1)
+    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR_WAIT(0, 4, 1), DWY_ROW
 %else
-    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR(0, 1)
+    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR(0, 1), DWY_ROW
 %endif
 %assign _k _k + 1
 %endrep
     S_IMAD_I            R5, R10, 528, RZ, CTRL_ALU(6)
     S_IMAD_I            R5, R11, 128, R5, CTRL_ALU(6)       ; r*528 + q*128
+%ifdef WY_MASK_TAIL
+    DWY_ZERO_STRIPE
+%endif
 %assign _k 0
 %rep 8
 %if _k == 0
-    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1)
+    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1), DWY_ROW
 %else
-    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1)
+    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1), DWY_ROW
+%endif
+%ifdef WY_MASK_TAIL
+    S_STS_128           R5, (DWY_KS + 16*_k), R16, CTRL_RD(RB120(2), 1), PRED_NP4
 %endif
 %assign _k _k + 1
 %endrep
@@ -2482,6 +2530,9 @@ KERNEL k_delta_chunk_prep
     S_F32_TO_F16_PACK   (R20 + _e), (R64 + 8*_k + 2*_e + 1), (R64 + 8*_k + 2*_e), CTRL_ALU(1)
 %assign _e _e + 1
 %endrep
+%ifdef WY_MASK_TAIL
+    S_NOP               CTRL_ALU(2)                     ; finish FP16 packing before the vector store
+%endif
     S_STG_E_128         R14, (2048*_k), R16, CTRL_RD(2, 1)
     S_STG_E_128         R14, (DWY_OFF_Q + 2048*_k), R20, CTRL_RD(2, 1)
     S_NOP               CTRL_WAIT(4, 1)                     ; R16..R23 read before the next pack
@@ -2493,13 +2544,16 @@ KERNEL k_delta_chunk_prep
     S_F32_TO_F16_PACK   (R16 + _e), (R24 + 2*_e + 1), (R24 + 2*_e), CTRL_ALU(1)
 %assign _e _e + 1
 %endrep
+%ifdef WY_MASK_TAIL
+    S_NOP               CTRL_ALU(4)                     ; finish FP16 packing before the vector store
+%endif
     S_STG_E_128         R10, 0, R16, CTRL_RD(2, 2)
     FINISH
 
 ; ============================================================================
 ; k_delta_chunk_state: one CTA per (head h, 16 value columns vb), S^T[16 v][128 k]
 ; held as HMMA C fragments (warp w owns k = 32w .. 32w+31, n-tile n = 8 keys),
-; carried through the T / 32 chunk records in order:
+; carried through the nC chunk records in order:
 ;   P1_w = S^T_w W^T_w, P2_w = S^T_w Q_dec^T_w        (S^T rounded to FP16)
 ;   V_new^T = U^T - sum_w P1_w,  O^T = sum_w P2_w + V_new^T M^T,  out = O / sqrt(128)
 ;   S^T_w = gtot * S^T_w + V_new^T K_end_w             (FP32 accumulate)
@@ -2508,6 +2562,7 @@ KERNEL k_delta_chunk_prep
 ; grid = (Hv, 8, 1), block = 128, regs = 120 (max R119), shmem = 0x8000
 ; c0[0x160] u64 rec_va, 0x168 u64 state_va ([Hv][128 v][128 k] f32),
 ; 0x170 u64 out_va ([T, valuewidth] f32), 0x178 u32 valuewidth, 0x17c u32 nC
+; WY_MASK_TAIL: 0x180 u32 T
 ; Registers: R16..R31 S, R32..R39 S^T / V_new^T A fragments, R40..R55 W then
 ; K_end B fragments, R56..R71 Q_dec B fragments, R72..R79 U^T, R80..R83 M,
 ; R84 gtot, R88..R103 P1, R104..R119 P2. HMMA operand reads set read barrier 4.
@@ -2556,6 +2611,10 @@ KERNEL k_delta_chunk_state
     S_IMAD_WIDE_U32_I   R72, R47, 4, R34, CTRL_ALU(6)       ; state row g, keys 32w + 2tq
     S_IMAD_I            R47, R40, 8, RZ, CTRL_ALU(6)
     S_IMAD_I            R47, R43, 2, R47, CTRL_ALU(6)       ; token 8w + 2tq
+%ifdef WY_MASK_TAIL
+    S_MOV_C0            R87, 0x180, CTRL_ALU(6)
+    S_ISUB_R            R87, R87, R47, CTRL_ALU(1)         ; T - first token of this lane
+%endif
     S_IMAD_R            R47, R47, R85, R48, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R14, R47, 4, R36, CTRL_ALU(6)       ; pO
     S_SHL_I             R2, R41, 4, CTRL_ALU(6)             ; sL = lane*16
@@ -2731,6 +2790,11 @@ KERNEL k_delta_chunk_state
     S_IMAD_WIDE_U32_I   R10, R86, DWY_REC, R10, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R12, R86, DWY_REC, R12, CTRL_ALU(1)
     S_IADD3_I           R3, R3, -1, RZ, CTRL_ALU(6)
+%ifdef WY_MASK_TAIL
+    S_ISETP_S32_I       CMP_GT, P1, R87, 0, CTRL_ALU(1)
+    S_ISETP_S32_I       CMP_GT, P2, R87, 1, CTRL_ALU(1)
+    S_IADD3_I           R87, R87, -32, RZ, CTRL_ALU(1)
+%endif
     S_ISETP_U32_I       CMP_NE, P0, R3, 0, CTRL_YLD(13)     ; P0: another chunk
 %assign _n 0
 %rep 4
@@ -2751,10 +2815,10 @@ KERNEL k_delta_chunk_state
     S_FMUL_I            R97, R97, F32_INV_SQRT128, CTRL_ALU(1)
     S_FMUL_I            R98, R98, F32_INV_SQRT128, CTRL_ALU(1)
     S_FMUL_I            R99, R99, F32_INV_SQRT128, CTRL_ALU(4)
-    S_STG_E             R14,  0,  R96, CTRL_RD(3, 1)        ; (token 8w + 2tq,     value g)
-    S_STG_E             R100, 0,  R97, CTRL_RD(3, 1)        ; (token 8w + 2tq + 1, value g)
-    S_STG_E             R14,  32, R98, CTRL_RD(3, 1)        ; value g + 8
-    S_STG_E             R100, 32, R99, CTRL_RD(3, 1)
+    S_STG_E             R14,  0,  R96, CTRL_RD(3, 1), DWY_EVEN ; (token 8w + 2tq,     value g)
+    S_STG_E             R100, 0,  R97, CTRL_RD(3, 1), DWY_ODD  ; (token 8w + 2tq + 1, value g)
+    S_STG_E             R14,  32, R98, CTRL_RD(3, 1), DWY_EVEN ; value g + 8
+    S_STG_E             R100, 32, R99, CTRL_RD(3, 1), DWY_ODD
     S_IMAD_WIDE_U32_I   R14, R85, 128, R14, CTRL_WAIT(8, 1) ; next 32 tokens (stores read pO)
     S_NOP               CTRL_YLD(12)                        ; S HMMAs done before the next pack
     S_BRA               .dwy_chunk, PRED_P0, CTRL_ALU(5)

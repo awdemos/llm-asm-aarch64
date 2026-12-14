@@ -1635,8 +1635,10 @@ p20_ab_fuse_ok:
     je .no
     cmp qword [batch],64
     jb .no
+%ifndef WY_MASK_TAIL
     test dword [batch],31
     jnz .no
+%endif
     test dword [valuewidth],31
     jnz .no
     mov rcx,[hvalue]
@@ -3284,15 +3286,19 @@ emit_one_layer:
 
 %ifdef SASS_SM120
 %ifndef NO_DELTA_WY
-    ; Chunkwise WY form (kernels_sm120.asm) for T >= 64, T % 32 == 0: gates and
-    ; log2 g, one record per (head, 32-token chunk), then the state carried through
-    ; the chunks on HMMA. Other T stay on k_delta128_prefill_c2.
+%ifdef WY_MASK_TAIL
+    %define DWY_RESUME_C2 1
+%endif
+    ; WY_MASK_TAIL lets the last record cover fewer than 32 tokens.
+    ; CHUNK is a multiple of 32, so the rounded count fits delta_ws.
     cmp qword [delta_ws],0
     je .dn_c2
     cmp qword [batch],64
     jb .dn_c2
+%ifndef WY_MASK_TAIL
     test dword [batch],31
     jnz .dn_c2
+%endif
     ARG64_AT 0x00,[sa]
     ARG64_AT 0x08,[sb]
     WEIGHT_VA 0x10,[r13+ACOEF]
@@ -3329,6 +3335,20 @@ emit_one_layer:
     ARG32_AT 0x34,[hvalue]
     ARG32_AT 0x38,[valuewidth]      ; v_stride
     mov eax,[batch]
+%ifdef WY_MASK_TAIL
+    mov [args+0x40],eax             ; T
+    ; RTX 5060 Ti: a short C2 suffix beats another WY record below
+    ; 7 rows at T=64+r and 10 at T=128+r. At 256+r, always mask.
+    mov ecx,32-7
+    cmp eax,128
+    jb .dn_round
+    mov ecx,32-10
+    cmp eax,256
+    jb .dn_round
+    mov ecx,32-1
+.dn_round:
+    add eax,ecx
+%endif
     shr eax,5
     mov [args+0x3c],eax             ; nC
     mov [grid_y],eax
@@ -3347,8 +3367,13 @@ emit_one_layer:
     ARG64_AT 0x08,[r14+8]           ; ssm_state
     ARG64_AT 0x10,[sout]
     ARG32_AT 0x18,[valuewidth]
+%ifdef WY_MASK_TAIL
+    ARG32_AT 0x20,[batch]           ; T
+    mov eax,[args+0x3c]
+%else
     mov eax,[batch]
     shr eax,5
+%endif
     mov [args+0x1c],eax             ; nC
     mov dword [grid_y],8            ; 16 value columns per CTA
     mov dword [grid_z],1
@@ -3360,6 +3385,14 @@ emit_one_layer:
     mov edi,k_delta_chunk_state
     mov rsi,[hvalue]
     call launch_ex
+%ifdef WY_MASK_TAIL
+    ; Both gate arrays already cover the entire batch. Resume directly
+    ; from the state written by the complete WY records.
+    mov r10d,[args+0x1c]
+    shl r10d,5
+    cmp r10d,[batch]
+    jb .dn_c2_args
+%endif
     jmp .dn_after_delta
 .dn_c2:
 %endif
@@ -3379,7 +3412,10 @@ emit_one_layer:
     lea rsi,[rax+127]
     shr rsi,7
     OP_EX k_delta_gates_precompute,rsi,128,32,1024
-
+%ifdef DWY_RESUME_C2
+    xor r10d,r10d
+.dn_c2_args:
+%endif
     ARG64_AT 0x00,[sq]
     ARG64_AT 0x08,[sk]
     ARG64_AT 0x10,[sv]
@@ -3391,6 +3427,26 @@ emit_one_layer:
     ARG32_AT 0x3c,[hvalue]
     ARG32_AT 0x40,[valuewidth]
     ARG32_AT 0x44,[batch]
+%ifdef DWY_RESUME_C2
+    ; Offset the C2 views only. Later projections still see all T rows.
+    test r10d,r10d
+    jz .dn_launch_c2
+    sub [args+0x44],r10d
+    shl r10,2
+    mov rax,[keywidth]
+    imul rax,r10
+    add [args+0x00],rax
+    add [args+0x08],rax
+    mov rax,[valuewidth]
+    imul rax,r10
+    add [args+0x10],rax
+    add [args+0x30],rax
+    imul r10,[hvalue]
+    add [args+0x18],r10
+    add [args+0x20],r10
+.dn_launch_c2:
+    %undef DWY_RESUME_C2
+%endif
     mov dword [grid_y],1
     mov dword [grid_z],1
 %ifdef SASS_SM120

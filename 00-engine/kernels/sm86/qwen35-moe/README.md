@@ -41,6 +41,18 @@ Decode reuses a persistent on-device graph with a single submission per token. C
 
 Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
 
+## Optional SM120 DeltaNet tails
+
+Build with `make BUILD=build/wy-tail SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL"`
+to keep WY prefill for eligible batches of at least 64 tokens that end
+between 32-token records. For batches of 64–127 tokens, C2 resumes from the
+WY state for 1–6 leftover rows; for 128–255 tokens it takes 1–9 rows.
+Otherwise the last WY record masks missing rows. These cutoffs were measured
+on an RTX 5060 Ti. The default build still uses C2 for the entire partial batch.
+
+Run `make test-wy-tail` with NumPy and nvdisasm to check the assembled kernels
+against the reference recurrence and verify the paired gate projection without a GPU.
+
 ## Diagnostics
 
 ```sh

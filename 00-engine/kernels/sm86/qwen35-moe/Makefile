@@ -59,6 +59,17 @@ test-prefill-ref:
 	python3 tests/test_delta_wy.py
 	python3 tests/sim_moe_hmma_sm120.py
 
+# Requires NumPy and nvdisasm, but no GPU.
+.PHONY: test-wy-tail
+test-wy-tail: wy_dir = $(BUILD)/wy-tail
+test-wy-tail:
+	$(MAKE) BUILD=$(wy_dir) SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL" all
+	objcopy -O binary -j .rodata $(wy_dir)/kernels.o $(wy_dir)/k.bin
+	$(DISASM) -b SM120 -raw $(wy_dir)/k.bin > $(wy_dir)/k.dis
+	nm -n $(wy_dir)/kernels.o > $(wy_dir)/k.syms
+	python3 -B tests/test_delta_wy.py $(wy_dir)
+	python3 -B tests/check_p20_prefill.py $(wy_dir) ab
+
 .PHONY: test-pdl
 $(BUILD)/libpdl_test.so: tests/native_pdl_test.asm host_pdl.inc pdl_whitelist.inc | $(BUILD)
 	nasm -Werror -f elf64 -I./ $< -o $(BUILD)/native_pdl_test.o
