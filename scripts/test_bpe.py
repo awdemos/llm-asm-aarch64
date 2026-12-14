@@ -114,6 +114,16 @@ def check_os(os, cases):
     print("PASS OS scan/tree: production .bss guard, 1023/1024/1025, short and output-limited fallback")
 
 
+def check_full_table(lib, byte_ids, label):
+    """A merge hash table with zero empty slots must terminate instead of looping."""
+    full_slots = 8
+    raw = bytearray(struct.pack("<QII", (999 << 32) | 998, 256, 0) * full_slots)
+    buf = (c.c_char * len(raw)).from_buffer(raw)
+    lib.bind_bpe(byte_ids, buf, full_slots - 1)
+    assert encode(lib.tok_bpe_scan, b"bc", 2) == [ord("b"), ord("c")], (label, "scan")
+    assert encode(lib.tok_encode_bpe, b"bc" * 16, 32) == [ord("b"), ord("c")] * 16, (label, "tree")
+
+
 def main(host_path, os_path):
     byte_ids, table = fixture()
     cases = [(f"tie/{n}", b"a" * n) for n in (31, 32, 33, 63, 64, 65, 1023, 1024, 1025)]
@@ -123,8 +133,13 @@ def main(host_path, os_path):
         ("NUL/FF", b"\0\xff" * 34),
         ("mixed UTF-8", ("a" * 33 + " café 猫😀 Ada 9\r\n").encode() * 7),
     ]
-    check_host(bind(host_path, byte_ids, table), cases)
-    check_os(bind(os_path, byte_ids, table), cases)
+    host = bind(host_path, byte_ids, table)
+    os_lib = bind(os_path, byte_ids, table)
+    check_host(host, cases)
+    check_os(os_lib, cases)
+    check_full_table(host, byte_ids, "host")
+    check_full_table(os_lib, byte_ids, "os")
+    print("PASS full merge table: bounded probe terminates on scan and tree (host and OS)")
 
 
 if __name__ == "__main__":
