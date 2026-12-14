@@ -368,6 +368,11 @@ slot_build:
     xor eax,eax
     rep stosq
     xor r13d,r13d
+%ifdef SWARM_SIM
+.slice:
+    call net_now_ms
+    mov [slot_slice_ms],rax
+%endif
 .check:
     mov edi,ebx
     call slot_call
@@ -381,12 +386,18 @@ slot_build:
     add ebx,r12d
     cmp ebx,2500
     ja .done
-    test r13b,31
-    jnz .check
 %ifdef SWARM_SIM
+    test r13b,31
+    jz .service
+    call net_now_ms
+    cmp rax,[slot_slice_ms]
+    je .check
+.service:
     call swarm_io_step
-%endif
+    jmp .slice
+%else
     jmp .check
+%endif
 .done:
     test r12d,r12d
     js .reverse

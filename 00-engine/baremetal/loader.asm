@@ -87,6 +87,7 @@ entry:
     call efi_call
     checked
 %ifdef SWARM_SIM
+    call sw_config
     mov rdi,[volume]
     mov rax,[rdi+16]
     call efi_call
@@ -602,6 +603,9 @@ check_model:
 %include "load/sha256.inc"
 %include "load/sha256_data.inc"
 %include "swarm/slot_tps.inc"
+%include "swarm/hmac.inc"
+%include "swarm/config.inc"
+%include "swarm/beacon.inc"
 %include "swarm/sim.inc"
 %else
 %include "drivers/nvidia_ga10x/r610_rpc.asm"
@@ -652,6 +656,7 @@ reserve_align 4096
 os_theme: resb 96
 %include "os/tiny_c_state.inc"
 %include "swarm/slot_state.inc"
+%include "swarm/net_state.inc"
 %endif
 reserve_align 4096
 virtual_end:

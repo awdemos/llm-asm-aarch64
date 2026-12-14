@@ -8,6 +8,7 @@ slot_b: resb SLOT_BYTES
              resb 64
 active_bank: resq 1
 slot_saved: resq 1
+slot_slice_ms: resq 1
 slot_busy: resb 1
 slot_offset: resd 1
 slot_vm_error: resd 1

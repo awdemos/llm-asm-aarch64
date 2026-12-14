@@ -188,6 +188,12 @@ net_ipv4_rx:
     mov edx,r15d
     sub edx,r14d                        ; payload len
 
+%ifdef SWARM_SIM
+    ; Discovery only. Do not accept TCP/HTTP or ICMP during M1.
+    cmp ecx,IP_PROTO_UDP
+    je .do_udp
+    jmp .done
+%endif
     cmp ecx,IP_PROTO_ICMP
     je .do_icmp
     cmp ecx,IP_PROTO_UDP

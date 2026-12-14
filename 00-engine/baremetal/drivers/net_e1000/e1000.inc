@@ -309,6 +309,13 @@ e1000_rx_poll:
     mov r12,rdi                         ; dst_buf
     mov r13d,esi                        ; max_len
 .again:
+%ifdef SWARM_SIM
+    cmp dword [sw_limit],0
+    je .none
+    call net_now_ms
+    cmp rax,[sw_deadline]
+    jae .none
+%endif
     mov ebx,[net_rx_cur]
     mov eax,ebx
     shl eax,4
@@ -346,6 +353,14 @@ e1000_rx_poll:
     inc qword [net_rx_pkts]
 
 .recycle:
+%ifdef SWARM_SIM
+    inc qword [sw_dd]
+    dec dword [sw_limit]
+    test r10d,r10d
+    jnz .valid
+    inc qword [sw_bad]
+.valid:
+%endif
     mov qword [rdx+8],0                 ; clear length/status/errors for HW reuse
     sfence
     mov r11,[net_mmio]
@@ -396,9 +411,13 @@ e1000_tx_send:
     lfence
     test byte [r12+12],E1000_DESC_DD
     jnz .slot_ok
+%ifdef SWARM_SIM
+    inc qword [sw_busy]
+%else
     pause
     dec ecx
     jnz .wait_dd
+%endif
     pop r12
     pop rdi
     pop rsi

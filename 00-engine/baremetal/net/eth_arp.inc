@@ -99,6 +99,9 @@ net_calibrate_tsc:
     jmp .done
 %endif
 .fallback:
+%ifdef SWARM_SIM
+    mov byte [sw_conflict],1
+%endif
     rdtsc
     shl rdx,32
     or rax,rdx
@@ -267,6 +270,9 @@ net_fmt_mac:
 ; Updates or inserts (ip, mac) in the 16-entry ARP table.
 ; ----------------------------------------------------------------------------
 net_arp_update:
+%ifdef SWARM_SIM
+    ret                         ; pinned by sw_static, preserve R8D
+%endif
     test edi,edi
     jz .ret
     cmp edi,0xffffffff
@@ -499,6 +505,9 @@ net_arp_announce:
 ; net_arp_resolve(edi=next_hop_ip_nbo, rsi=out_mac6) -> eax = 1 ok / 0 timeout
 ; ----------------------------------------------------------------------------
 net_arp_resolve:
+%ifdef SWARM_SIM
+    jmp net_arp_lookup
+%endif
     push rbx
     push r12
     push r13
@@ -555,6 +564,9 @@ net_arp_rx:
     cmp byte [rdi+5],4
     jne .ret
 
+%ifdef SWARM_SIM
+    jmp sw_arp
+%endif
     push rbx
     mov rbx,rdi
     ; Always learn sender (SPA, SHA) if SPA != 0
@@ -601,6 +613,10 @@ net_rx_dispatch:
     jne .ret
 .mac_ok:
     movzx eax,word [rdi+12]             ; EtherType (BE)
+%ifdef SWARM_CI
+    cmp ax,0xb588
+    je sw_probe_rx
+%endif
     cmp ax,ETH_TYPE_ARP_BE
     je .do_arp
     cmp ax,ETH_TYPE_IPV4_BE
@@ -786,7 +802,9 @@ net_stack_init:
     ret
 
 .nic_ok:
+%ifndef SWARM_SIM
     call http_init_token
+%endif
 
     ; Zero ARP table
     lea rdi,[net_arp_table]
@@ -799,11 +817,15 @@ net_stack_init:
 
     mov byte [net_up],1
 
+%ifdef SWARM_SIM
+    call sw_static
+%else
     ; Acquire IP via real DHCPv4 (or fall back cleanly to 192.168.1.250/24)
     say k_net_dhcp_start
     call net_dhcp_acquire
     call net_print_status
     mov eax,1
+%endif
     pop r12
     pop rbx
     ret

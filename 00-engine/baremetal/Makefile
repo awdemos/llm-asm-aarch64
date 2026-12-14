@@ -659,7 +659,7 @@ m5hw-audit: m5blob $(M5SIM_SYNTH)
 		--blob $(M5B)/m5_blob.bin $(M5B)/m5_blob.elf bm_qwen35_entry
 
 .PHONY: test-swarm
-build/libswarm.so: tests/native_swarm.asm $(wildcard swarm/*.inc load/sha256*.inc os/tiny_c*.inc) crc32.inc | build
+build/libswarm.so: tests/native_swarm.asm $(NET_DEPS) $(wildcard swarm/*.inc load/sha256*.inc os/tiny_c*.inc) crc32.inc | build
 	nasm -Werror -f elf64 $< -o build/native_swarm.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_swarm.o
 
