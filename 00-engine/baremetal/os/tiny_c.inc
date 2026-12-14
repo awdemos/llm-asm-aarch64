@@ -626,7 +626,9 @@ tc_pp_atom:
     ret
 .paren:
     inc qword [tc_src_cur]
+    call tc_enter_depth
     call tc_pp_expr
+    call tc_leave_depth
     test edx,edx
     jz .bad
     mov rbx,rax
@@ -643,18 +645,24 @@ tc_pp_atom:
     ret
 .neg:
     inc qword [tc_src_cur]
+    call tc_enter_depth
     call tc_pp_atom
+    call tc_leave_depth
     neg rax
     pop rbx
     ret
 .pos:
     inc qword [tc_src_cur]
+    call tc_enter_depth
     call tc_pp_atom
+    call tc_leave_depth
     pop rbx
     ret
 .bnot:
     inc qword [tc_src_cur]
+    call tc_enter_depth
     call tc_pp_atom
+    call tc_leave_depth
     not rax
     pop rbx
     ret
@@ -1844,7 +1852,9 @@ tc_const_primary:
     ret
 .par:
     call tc_next
+    call tc_enter_depth
     call tc_const_expr
+    call tc_leave_depth
     mov rbx,rax
     mov edi,')'
     lea rsi,[k_tc_err_rparen]
@@ -1854,24 +1864,32 @@ tc_const_primary:
     ret
 .neg:
     call tc_next
+    call tc_enter_depth
     call tc_const_primary
+    call tc_leave_depth
     neg rax
     pop rbx
     ret
 .pos:
     call tc_next
+    call tc_enter_depth
     call tc_const_primary
+    call tc_leave_depth
     pop rbx
     ret
 .bnot:
     call tc_next
+    call tc_enter_depth
     call tc_const_primary
+    call tc_leave_depth
     not rax
     pop rbx
     ret
 .lnot:
     call tc_next
+    call tc_enter_depth
     call tc_const_primary
+    call tc_leave_depth
     test rax,rax
     sete al
     movzx eax,al
@@ -2958,6 +2976,7 @@ tc_parse_ternary:
     call tc_emit
     mov ebx,eax                         ; jz_pc
     call tc_next
+    call tc_enter_depth
     call tc_parse_expr
     call tc_rvalue
     mov edi,OP_JMP
@@ -2971,6 +2990,7 @@ tc_parse_ternary:
     mov esi,[tc_code_len]
     call tc_patch
     call tc_parse_ternary
+    call tc_leave_depth
     call tc_rvalue
     mov edi,r12d
     mov esi,[tc_code_len]
@@ -3015,7 +3035,9 @@ tc_parse_assign:
     xor esi,esi
     call tc_emit
     call tc_next
+    call tc_enter_depth
     call tc_parse_assign
+    call tc_leave_depth
     call tc_rvalue
     ; Scale RHS if lhs is pointer and op is += or -=
     test r12d,TY_PTR_MASK
@@ -3094,7 +3116,9 @@ tc_parse_assign:
     xor esi,esi
     call tc_emit
     call tc_next
+    call tc_enter_depth
     call tc_parse_assign
+    call tc_leave_depth
     call tc_rvalue
     mov edi,r12d
     call tc_emit_store

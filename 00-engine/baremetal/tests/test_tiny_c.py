@@ -552,7 +552,19 @@ def test_diagnostics():
     code3 = "int main() {\n  int a = 1;\n  return missing_fn(a);\n}\n"
     rc, out, _ = run_c(code3)
     assert rc == 2 and "Line 3:" in out and "missing_fn" in out, f"Bad diag3: rc={rc} {out}"
-    print("PASS Exact Line N diagnostics (missing ';', undefined var, undefined func)")
+
+    # 4. Nesting depth limit in #define, constant exprs, ternary, and chained assignment
+    depth_cases = (
+        "#define X " + "(" * 100 + "1" + ")" * 100 + "\nint main() { return X; }",
+        "int g = " + "(" * 100 + "1" + ")" * 100 + ";\nint main() { return g; }",
+        "int g = " + "~" * 100 + "1;\nint main() { return g; }",
+        "int main() { return " + "1 ? 2 : " * 100 + "3; }",
+        "int main() { int a = 1; " + "a = " * 100 + "2; return a; }",
+    )
+    for code in depth_cases:
+        rc, out, _ = run_c(code)
+        assert rc == 2 and "Nesting depth exceeded" in out, f"Expected depth error: rc={rc} {out}"
+    print("PASS Exact Line N diagnostics (missing ';', undefined var, undefined func, nesting depth)")
 
 
 def test_sandbox_safety():
