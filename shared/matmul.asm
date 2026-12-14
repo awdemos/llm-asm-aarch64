@@ -272,7 +272,7 @@ quantize_x_q8_0_to:
     vpbroadcastb ymm9, [rel q8_one8]
     vpbroadcastw ymm8, [rel q8_one16]
     lea     r11, [rel q8_xsum]          ; 1-token buffer: only Q4_K reads it, and
-%endif                                  ; Q4 models prefill token by token
+%endif                                  ; Q4_K models prefill token by token
 
     xor     eax, eax                    ; b = 0
     xor     r8d, r8d                    ; x byte offset (b * 128)
@@ -609,8 +609,8 @@ align 16
 %endif
 %endmacro
 
-; Four blocks' integer lanes in registers 0..3 -> xmm0 = float([T0 T1 T2 T3]).
-%macro A5_T4 0
+; Four blocks' integer lanes in registers 0..3 -> xmm0 = [T0 T1 T2 T3].
+%macro A5_SUM4 0
 %if AVX1
     vphaddd xmm0, xmm0, xmm1
     vphaddd xmm2, xmm2, xmm3
@@ -622,6 +622,10 @@ align 16
     vextracti128 xmm1, ymm0, 1
     vpaddd  xmm0, xmm0, xmm1
 %endif
+%endmacro
+
+%macro A5_T4 0
+    A5_SUM4
     vcvtdq2ps xmm0, xmm0
 %endmacro
 
@@ -815,13 +819,17 @@ align 16
     pop     rbx
     ret
 
-; Decode low and high nibbles to signed bytes in the same order as Q8 activations.
+; Split low and high nibbles in Q8 activation order; Q4_UNPACK also debiases.
 ; %1/%2 = output vectors, %3 = packed memory, %4 = mask 15, %5 = bias 8.
-%macro Q4_UNPACK 5
+%macro Q4_NIBBLES 4
     vmovdqu %1, %3
     vpsrlw  %2, %1, 4
     vpand   %1, %1, %4
     vpand   %2, %2, %4
+%endmacro
+
+%macro Q4_UNPACK 5
+    Q4_NIBBLES %1, %2, %3, %4
     vpsubb  %1, %1, %5
     vpsubb  %2, %2, %5
 %endmacro
@@ -1091,10 +1099,7 @@ dequant_row_q4_0:
 ; activations at r11 + rbx + %2), unsigned codes -> int32 lanes per block in
 ; ymm%3 and ymm%4: x * q, exact.
 %macro Q4KA5_GROUP 4
-    vmovdqu    ymm6, [rax + r10 + %1]
-    vpsrlw     ymm7, ymm6, 4
-    vpand      ymm6, ymm6, ymm14
-    vpand      ymm7, ymm7, ymm14
+    Q4_NIBBLES ymm6, ymm7, [rax + r10 + %1], ymm14
     vpmaddubsw ymm%3, ymm6, [r11 + rbx + %2]
     vpmaddubsw ymm%4, ymm7, [r11 + rbx + %2 + 32]
     vpmaddwd   ymm%3, ymm%3, ymm15
@@ -1220,10 +1225,7 @@ align 16
 ;   %3 = ymm with 4 sub-block scales in both lanes, %4/%5 = vpermilps selectors,
 ;   %6/%7 = accumulators. Codes are unsigned [0, 15]: vpmaddubsw(codes, x) directly.
 %macro Q4K_GROUP 7
-    vmovdqu    ymm6, [rax + r10 + %1]
-    vpsrlw     ymm7, ymm6, 4
-    vpand      ymm6, ymm6, ymm14
-    vpand      ymm7, ymm7, ymm14
+    Q4_NIBBLES ymm6, ymm7, [rax + r10 + %1], ymm14
     vpmaddubsw ymm6, ymm6, [r11 + rbx + %2]
     vpmaddubsw ymm7, ymm7, [r11 + rbx + %2 + 32]
     vpmaddwd   ymm6, ymm6, ymm15
@@ -1747,13 +1749,174 @@ q8r_vnni_range:
     pop     rbp
     pop     rbx
     ret
+
+; Q4_0: unpack each group once for up to four tokens. Use unsigned
+; nibbles directly (pair sums <= 2*15*127); undo their +8 bias with
+; q8b_xc = -128*sum(x) before converting the exact block sums to float.
+; %1 = token in tile, %2 = F0..F3 accumulator, %3 = blocks (4 or 2).
+%macro Q4B_DOT 3
+    vpmaddubsw ymm0, ymm4, [r11 + r10*2 + %1*Q8B_XQ_STRIDE]
+    vpmaddubsw ymm1, ymm5, [r11 + r10*2 + %1*Q8B_XQ_STRIDE + 32]
+%if %3 == 4
+    vpmaddubsw ymm2, ymm6, [r11 + r10*2 + %1*Q8B_XQ_STRIDE + 64]
+    vpmaddubsw ymm3, ymm7, [r11 + r10*2 + %1*Q8B_XQ_STRIDE + 96]
+    vpmaddwd   ymm2, ymm2, ymm15
+    vpmaddwd   ymm3, ymm3, ymm15
+%else
+    vpxor      xmm2, xmm2, xmm2
+    vpxor      xmm3, xmm3, xmm3
+%endif
+    vpmaddwd   ymm0, ymm0, ymm15
+    vpmaddwd   ymm1, ymm1, ymm15
+    A5_SUM4
+%if %3 == 4
+    vmovdqa    xmm1, [rbp + r9*4 + %1*Q8B_XS_STRIDE + (q8b_xc - q8b_xs)]
+    vmulps     xmm2, xmm8, [rbp + r9*4 + %1*Q8B_XS_STRIDE]
+%else
+    vmovq      xmm1, [rbp + r9*4 + %1*Q8B_XS_STRIDE + (q8b_xc - q8b_xs)]
+    vmovq      xmm2, [rbp + r9*4 + %1*Q8B_XS_STRIDE]
+    vmulps     xmm2, xmm8, xmm2
+%endif
+    vpsrad     xmm1, xmm1, 4            ; -8 * sum(x)
+    vpaddd     xmm0, xmm0, xmm1
+    vcvtdq2ps  xmm0, xmm0
+%if %3 == 4
+    vfmadd231ps %2, xmm0, xmm2
+%else
+    ; A5 adds the final two blocks serially into t, then adds t to sum(F).
+    vxorps     xmm9, xmm9, xmm9
+    vfmadd231ss xmm9, xmm0, xmm2
+    vmovshdup  xmm0, xmm0
+    vmovshdup  xmm2, xmm2
+    vfmadd231ss xmm9, xmm0, xmm2
+    vaddss     %2, %2, xmm9
+%endif
+%endmacro
+
+%macro Q4B_TILE 1
+    Q4B_DOT 0, xmm10, %1
+    cmp     r12, 2
+    jb      %%done
+    Q4B_DOT 1, xmm11, %1
+    cmp     r12, 3
+    jb      %%done
+    Q4B_DOT 2, xmm12, %1
+    cmp     r12, 4
+    jb      %%done
+    Q4B_DOT 3, xmm13, %1
+%%done:
+%endmacro
+
+matmul_q4_0_batch_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rsi, r9
+    sub     rsi, r8
+    jle     .exit
+    lea     rdx, [rdx + r8*4]
+    mov     rbx, [rel q8b_out_stride]
+    mov     r14, rcx
+    shr     r14, 4
+    shr     rcx, 1
+    mov     r15, rcx                    ; K/2 packed bytes
+    add     r14, rcx                    ; stride = K/2 + K/16
+    mov     r13, rcx
+    and     r13, -64                    ; full groups of four blocks
+    imul    r8, r14
+    lea     rax, [rdi + r8]
+    vpbroadcastw ymm15, [rel q8_one16]
+    vpbroadcastb ymm14, [rel q4_mask0f]
+.row:
+    lea     r8, [rax + r15]
+    lea     r11, [rel q8b_xq]
+    lea     rbp, [rel q8b_xs]
+    mov     rdi, rdx
+    mov     r12, [rel q8b_n]
+.tile:
+    vxorps  xmm10, xmm10, xmm10
+    vxorps  xmm11, xmm11, xmm11
+    vxorps  xmm12, xmm12, xmm12
+    vxorps  xmm13, xmm13, xmm13
+    xor     r9d, r9d
+    xor     r10d, r10d
+    test    r13, r13
+    jz      .reduce
+align 16
+.group:
+    Q4_NIBBLES ymm4, ymm5, [rax + r10], ymm14
+    Q4_NIBBLES ymm6, ymm7, [rax + r10 + 32], ymm14
+    vcvtph2ps xmm8, qword [r8 + r9*2]
+    Q4B_TILE 4
+    add     r9, 4
+    add     r10, 64
+    cmp     r10, r13
+    jb      .group
+.reduce:
+    vhaddps xmm0, xmm10, xmm11
+    vhaddps xmm1, xmm12, xmm13
+    vhaddps xmm0, xmm0, xmm1
+    cmp     r10, r15
+    jne     .split
+    vxorps  xmm9, xmm9, xmm9
+    vaddps  xmm0, xmm0, xmm9            ; A5: t = +0 when there is no tail
+.split:
+    vmovaps xmm10, xmm0
+    vshufps xmm11, xmm0, xmm0, 0x55
+    vshufps xmm12, xmm0, xmm0, 0xAA
+    vshufps xmm13, xmm0, xmm0, 0xFF
+    cmp     r10, r15
+    je      .store
+    Q4_NIBBLES ymm4, ymm5, [rax + r10], ymm14
+    vmovd   xmm8, [r8 + r9*2]
+    vcvtph2ps xmm8, xmm8
+    Q4B_TILE 2
+.store:
+    vmovss  [rdi], xmm10
+    cmp     r12, 2
+    jb      .next_row
+    vmovss  [rdi + rbx], xmm11
+    je      .next_row
+    vmovss  [rdi + rbx*2], xmm12
+    cmp     r12, 4
+    jb      .next_row
+    lea     rdi, [rdi + rbx*2]
+    vmovss  [rdi + rbx], xmm13
+    lea     rdi, [rdi + rbx*2]
+    add     r11, 4*Q8B_XQ_STRIDE
+    add     rbp, 4*Q8B_XS_STRIDE
+    sub     r12, 4
+    jnz     .tile
+.next_row:
+    add     rdx, 4
+    add     rax, r14
+    dec     rsi
+    jnz     .row
+.exit:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
 %endif
 
 ; Thread-pool entry: batched kernel while q8b_n != 0, else the 1-token kernel.
 matmul_q8_0_range_any:
     cmp     qword [rel q8b_n], 0
+%if !AVX1
+    je      matmul_q8_0_range
+    cmp     dword [rel g_wtype], 1
+    je      matmul_q4_0_batch_range
+    jmp     matmul_q8_0_batch_range
+%else
     jne     matmul_q8_0_batch_range
     jmp     matmul_q8_0_range
+%endif
 %else
 matmul_q8_0_range_any:
     jmp     matmul_q8_0_range

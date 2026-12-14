@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Batched Q8_0 matmul vs the 1-token kernel, byte for byte (build/test_q8r).
+"""Batched Q8_0 and Q4_0 matmul vs the 1-token kernel, byte for byte (build/test_q8r).
 
+Q4_0 covers a 64-weight tail and partial four-token tiles. Q8_0 covers
 15, 16 and 17 rows x 15, 16 and 17 tokens, both scale formats: the tile
 edges of q8r_vnni_range (16 rows x 16 tokens). On a CPU with AVX-512 VNNI the
 batched call runs that kernel, elsewhere the AVX2 one; either way every
@@ -8,6 +9,7 @@ token's output must equal matmul_q8_0_range's bytes, and nothing may be
 written past the n tokens. --need-vnni fails on a CPU without VNNI.
 """
 import argparse
+from itertools import chain, product
 import struct
 import subprocess
 import sys
@@ -25,19 +27,21 @@ def has_vnni():
     return all(f in flags for f in ("avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni"))
 
 
-def make_rows(rng, M, K, fp16):
+def make_rows(rng, M, K, fmt):
     q = rng.integers(-128, 128, size=(M, K), dtype=np.int16).astype(np.int8)
+    if fmt == 2:  # two unsigned nibbles per packed byte, fp16 scales
+        q = q[:, :K // 2]
     nb = K // 32
     s = (np.abs(rng.standard_normal((M, nb))) * 0.02 + 1e-4).astype(np.float32)
     s[rng.random((M, nb)) < 0.1] *= -1
-    sb = s.astype(np.float16) if fp16 else s
+    sb = s.astype(np.float16) if fmt else s
     return b"".join(q[r].tobytes() + sb[r].tobytes() for r in range(M))
 
 
-def run_case(binp, rng, M, K, n, fp16):
+def run_case(binp, rng, M, K, n, fmt):
     x = rng.standard_normal((n, K)).astype(np.float32)
     x[:, rng.integers(0, K, 4)] *= 20
-    inp = struct.pack("<4Q", M, K, n, fp16) + x.tobytes() + make_rows(rng, M, K, fp16)
+    inp = struct.pack("<4Q", M, K, n, fmt) + x.tobytes() + make_rows(rng, M, K, fmt)
     out = subprocess.run([binp], input=inp, capture_output=True, check=True).stdout
     nb = (n + 16) * M
     assert len(out) == 4 * (nb + n * M), f"short output: {len(out)} bytes"
@@ -64,15 +68,14 @@ def main():
         return 1
     rng = np.random.default_rng(16)
     fails = cases = 0
-    for fp16 in (1, 0):
-        for K in (128, 384):
-            for M in (15, 16, 17):
-                for n in (15, 16, 17):
-                    cases += 1
-                    errs = run_case(a.bin, rng, M, K, n, fp16)
-                    if errs:
-                        fails += 1
-                        print(f"FAIL M={M} K={K} n={n} fp16={fp16}: " + "; ".join(errs))
+    q8 = product((1, 0), (128, 384), (15, 16, 17), (15, 16, 17))
+    q4 = product((2,), (64, 128, 192, 1024, 16384), (17,), (1, 2, 3, 4, 5, 31, 32))
+    for fmt, K, M, n in chain(q8, q4):
+        cases += 1
+        errs = run_case(a.bin, rng, M, K, n, fmt)
+        if errs:
+            fails += 1
+            print(f"FAIL M={M} K={K} n={n} fmt={fmt}: " + "; ".join(errs))
     print(f"{cases - fails}/{cases} passed")
     return 1 if fails else 0
 
