@@ -861,11 +861,12 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
             q4_ks.append(dim)                 # gate,up
         if q4_mask & 0x40:
             q4_ks.append(hidden_dim)          # down
-        if q4_embed:
-            q4_ks.append(dim)
         bad = [k for k in q4_ks if k % need]
         if bad:
             raise ExportError(f"Q4 requires K to be a multiple of {need}; got {bad}")
+        # Embeddings always use Q4_0, independently of the projection format.
+        if q4_embed and dim % 64:
+            raise ExportError(f"Q4_0 embedding requires K to be a multiple of 64; got {dim}")
 
     ck = Checkpoint(model_dir)
     if not tie_emb:
