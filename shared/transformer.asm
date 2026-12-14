@@ -1499,6 +1499,10 @@ model_check:
     lea     rax, [rel me_range]
 %else
     lea     rax, [rel me_range]
+    test    qword [rdi + HDR_OFF_LAYERS], 63
+    jnz     .mc_ret
+    test    qword [rdi + HDR_LAYER_STRIDE], 63
+    jnz     .mc_ret
     xor     esi, esi
     mov     rdx, [rdi + HDR_OFF_LAYERS]
     call    .mc_in                      ; rcx = size - off_layers
@@ -1532,13 +1536,32 @@ model_check:
     mov     r15, rcx                    ; .mc_in bound = size - off_tokenizer
     lea     r12, [rdi + rdx]            ; tok_base
     lea     rax, [rel me_tok]
+    mov     ebx, [rdi + HDR_VOCAB_SIZE]
     mov     esi, TOK_B2T_BYTES
     mov     rdx, [r12 + TOKH_OFF_B2T]
     call    .mc_in
+    lea     r13, [r12 + rdx]            ; byte_to_tok[256]
+    xor     esi, esi
+.mc_b2t:
+    cmp     [r13 + rsi*4], ebx
+    jae     .mc_ret
+    inc     esi
+    cmp     esi, 256
+    jb      .mc_b2t
     mov     esi, TOK_HT_BYTES
     mov     rdx, [r12 + TOKH_OFF_HT]
     call    .mc_in
-    mov     ebx, [rdi + HDR_VOCAB_SIZE]
+    lea     r13, [r12 + rdx]            ; merge hash table
+    mov     esi, MODEL_HT_MASK + 1
+.mc_ht:
+    cmp     dword [r13 + HT_RANK], HT_EMPTY_RANK
+    je      .mc_ht_next
+    cmp     [r13 + HT_MERGED], ebx
+    jae     .mc_ret
+.mc_ht_next:
+    add     r13, 16
+    dec     esi
+    jnz     .mc_ht
     lea     rsi, [rbx*4 + 4]            ; uint32 tok_offsets[vocab + 1]
     mov     rdx, [r12 + TOKH_OFF_OFFSETS]
     call    .mc_in

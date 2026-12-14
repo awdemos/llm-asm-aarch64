@@ -356,6 +356,33 @@ class ModelCheckTests(unittest.TestCase):
         self.assertEqual(result.stderr.decode(), MSG_Q4EMBED)
         self.assertEqual(result.stdout, b"")
 
+    def test_misaligned_layers_rejected(self):
+        off_layers = get(self.base[2], *HDR["off_layers"])
+        stride = get(self.base[2], *HDR["layer_stride"])
+        self.refused(MSG_RANGE, self.header("off_layers", off_layers - 1))
+        self.refused(MSG_RANGE, self.header("layer_stride", stride + 1))
+
+    def test_oob_byte_to_tok_rejected(self):
+        rel_b2t = get(self.base[2], self.off_tok + TOK["b2t"][0], "<Q")
+        for bad_id in (VOCAB, 0x7FFFFFFF, 0xFFFFFFFF):
+            def edit(data, bad=bad_id):
+                struct.pack_into("<I", data, self.off_tok + rel_b2t + ord("a") * 4, bad)
+            with self.subTest(bad_id=bad_id):
+                self.refused(MSG_TOK, edit)
+
+    def test_oob_merge_id_rejected(self):
+        rel_ht = get(self.base[2], self.off_tok + TOK["ht"][0], "<Q")
+        for bad_id in (VOCAB, 0x7FFFFFFF, 0xFFFFFFFF):
+            def edit(data, bad=bad_id):
+                struct.pack_into("<QII", data, self.off_tok + rel_ht, 0x0000000200000001, bad, 0)
+            with self.subTest(bad_id=bad_id):
+                self.refused(MSG_TOK, edit)
+        # Empty slot (rank == 0xFFFFFFFF) ignores merged_id
+        data = bytearray(self.base[2])
+        struct.pack_into("<QII", data, self.off_tok + rel_ht, 0, 0xFFFFFFFF, 0xFFFFFFFF)
+        result = self.run_model(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 
 if __name__ == "__main__":
