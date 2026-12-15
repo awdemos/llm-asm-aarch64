@@ -4,13 +4,136 @@
 base `209adc2`, hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
 No push or PR. The input SWARM_RFC.md remains untracked.
 
+## Current result | authorized retry, 04:05-04:15 MSK
+
+**M4.1 stopped on a real guest reset during the PLE read.** The longer QMP
+handshake succeeded. The first GPU 3 cycle failed before FWSEC, GSP startup,
+M2, a Qwen4 answer, network READY or guest shutdown. The host recovered
+the card and its audio function. This leaves GPU 3 at **0/3 qualified**
+for the retry. Cycles 2 and 3 were skipped. GPU 2 and GPU 1 each have
+zero attempts. GPU 0 remained excluded.
+
+### Changes tested before assigning the GPU
+
+The host launcher lives in the rig run directory. The retry used the
+same EFI as the first attempt. Two threads start directly after Popen,
+before QMP negotiation, and drain serial and stderr into separate byte
+streams with monotonic offset and length records. The QMP socket timeout
+is 150 s within the 900 s boot budget. A delayed QMP test replied after
+7.061 s and verified all 200,000 bytes on each pipe. A separate no-GPU
+test using shard headers reached the expected missing-device failure
+after SW CFG GOP S5 OK. Neither test counts toward qualification.
+
+Rollback isolates ACL, unbind, override, rebind and persistence steps
+and records individual errors. The c5 function already had `flr` and
+received no reset_method write. For a different original method the
+helper selects FLR before assignment and tries `default` last, after
+both rebinds and persistence. A simulated EINVAL at that step left the
+preceding recovery actions intact. This run's physical allowlist was
+c5 only. The other cards' reset behavior remains untested.
+
+The four source SHA-256 values, both optical extents, ESP firmware and
+EFI matched the media table below. The rebuilt read-only ISO was
+32,145,604,608 bytes, SHA-256
+`b25c64013c501c8c88eece71e153efe09843e03e5e2b398db35f1f6969797a18`.
+The nonempty PLE and the RAM margin were checked again. QEMU 6.2.0
+and OVMF 2022.02-3ubuntu0.22.04.7 used the same 64 GiB guest, q35
+aperture, separate VGA, isolated e1000 socketpair and private VARS
+and fw_cfg as the original run. No host network changes.
+
+### Cycle 1 evidence
+
+| Elapsed seconds | Observation |
+|---:|---|
+| 0.000 | QEMU PID 465327, host monotonic 7302.273 s |
+| 0.054 | QMP greeting |
+| 8.324 | qmp_capabilities succeeded, total startup time to reply |
+| 13.863 | BdsDxe started Boot0001 from the read-only DVD |
+| 13.864 | M0 EFI, image base 0x180000000 |
+| 15.001 | GSP.DAT file CRC32 0x0def2d78 verified |
+| 15.004 | BlockIO began the 19,565 MiB GGUF |
+| 224.559 | GGUF v3 loaded, started 10,986 MiB PLE |
+| 311.268 | Last COM1 byte, 32nd PLE progress dot |
+| ~313.867 | QMP SHUTDOWN, guest=true, reason=guest-reset |
+| 601.440 | QEMU reaped after forced termination, exit -9, no beacon |
+
+QMP `info pci` showed 10de:2204 at guest 01:00.0 with BAR0 at
+0xc1000000 and the 32 GiB BAR1 at 0x2000000000 through 0x27ffffffff.
+The bridge window extended through 0x2801ffffff, covering BAR3.
+10de:1aef was at 01:00.1. The host reported VmLck 67,125,072 kB
+and VmPin 0 kB. These observations establish the QEMU mapping only.
+The guest driver never reported BAR validation or MMIO telemetry.
+
+Serial recorded 647 bytes in 591 contiguous chunks and stderr was empty.
+The QMP event carries UTC 01:10:50.932496. Converting it to host
+monotonic time using a post-run clock sample gives about 300.004 s
+after BdsDxe start and 300.002 s after M0 EFI. This is consistent with
+the five-minute UEFI boot watchdog. The event does not identify the
+reset source. In `loader.asm:52-110` the hardware path calls
+`load_qwen35_payloads` before ExitBootServices with no watchdog
+extension. In `drivers/nvidia_ga10x/ga10x_qwen35.inc:145-235` the
+2 MiB BlockIO loop prints one dot per 256 MiB, so at least 8,192 MiB
+of PLE had been read. No completion marker followed. A bounded
+SetWatchdogTimer call before the long reads and a full-size no-GPU
+loader test would help test this hypothesis. No EFI change or further
+boot was made after the stop.
+
+### Abnormal exit and host recovery
+
+The launcher polled the process and serial after PCI inspection. It
+did not continuously read unsolicited QMP events. The SHUTDOWN event
+was recovered manually from the task's QMP connection while the
+process remained alive with no more guest output. QMP quit and SIGTERM
+did not release it. After verifying the PID, parent, working directory
+and unique ISO, only this QEMU was sent SIGKILL at 01:15:37 UTC. The
+launcher exited 1 on its missing drain / beacon assertion after rollback.
+No COM1 q, clean GSP unload or ACPI S5 occurred. Continuous QMP event
+monitoring is still needed for immediate detection of this failure.
+
+* Before rebind the launcher confirmed PCI COMMAND 0003 (bus mastering
+  off), no logged VFIO reset or DMA failure and no open group fd.
+  It removed the temporary ACL, released both VFIO functions, cleared
+  both overrides, rebound nvidia and snd_hda_intel and restored
+  persistence. The recovery error list was empty. No explicit bus reset
+  was issued. The kernel's internal reset operation was not traced.
+* Both PCI snapshots, all four BDF/UUID pairs listed below and all 12
+  AER counter files matched. No new Xid, AER, PCIe bus error or IOMMU
+  fault appeared. The c5 device passed CUDA vectorAdd on 50,000
+  elements by UUID, then returned to 1 MiB. A transient nvidia-smi
+  process in final.json exited and the subsequent handle check matched
+  the original persistence daemon alone. The audio driver registered
+  the HDMI inputs again after its detach warning.
+* ruach-studio (PID 2498) and comfyui (PID 2481) stayed active/running
+  without a stop or restart. HTTP 3003/health returned 200 with status
+  ok. HTTP 8188/queue returned 200 with both queue fields.
+* The recovery part of M4.4 covered only c5. M4.2 and M4.3 stayed
+  closed. No greedy comparison, paired performance runs, A4 samples,
+  diagnostic cases, repair trials, live telemetry or three-screen media
+  were produced. The regression results below belong to the original
+  build. The retry changed only the external host tooling.
+
+### Retry archive
+
+Rig run `/mnt/nvme/projects/baremetal-swarm-ci/runs/20261215T010221Z-907259bb/`.
+Mac copy `/Users/superalesha/dev/projects/agents/no-projects/frontier-ai-systems-2026-12/round4_2026-12-14/swarm_m4_hardware/20261215T010221Z-907259bb/`.
+All 38 entries of SHA256SUMS verified on both hosts. The manifest
+SHA-256 is `1b18f0763b921f249eda652fdd64785904b73ef616e57a37765a3bfecb06b2e7`.
+The archive contains the launcher and its tests, input and media hashes,
+raw serial and clocks, PCI tree, QMP event and stop records, timeline,
+transaction journal, kernel window, snapshots, CUDA and HTTP results.
+The temporary images, shard headers, staged source, private tmpfs
+directory, sockets, group device and lock are gone. Do not replay the
+archived scripts.
+
+## Original attempt | 6 s QMP timeout
+
 **Do not count a hardware run.** The first attempt reached VFIO and the
 QMP greeting. The launcher timed out waiting for the capabilities reply.
 It quit QEMU before it started collecting the serial stream. No guest
 smoke, network READY, clean guest unload or S5 was established. The first
 failed cycle ends hardware qualification under the agreed stop rule.
 
-## Host recovery
+### Original host recovery
 
 The original four NVIDIA UUIDs were visible again, including GPU 3 at
 0000:c5:00.0. Both functions regained their original drivers, both
@@ -50,7 +173,7 @@ ruach-studio.service (PID 2498) and comfyui.service (PID 2481) remained
 active/running. Local GETs returned 200 on 3003/health (ok) and 8188/queue.
 No compute job was submitted to any of the three untouched cards.
 
-## Attempt timeline
+### Original attempt timeline
 
 Linux 5.15.0-185-generic, NVIDIA 610.43.02. Group 18 contained only the
 pair on 0000:c0:03.1, secondary and subordinate bus c5. Audio lacked a
@@ -80,12 +203,8 @@ CODE and RO raw CD-ROM. No actual pin count or guest PCI tree was collected.
 
 The host launcher exited 1. Its short control socket deadline fired well
 before the 900 s boot limit. The timing is compatible with slow VM startup
-but does not identify a GPU or firmware fault. The serial pipe was not
-drained concurrently. For a separately authorized qualification, collect
-serial and stderr from process creation, allow QMP startup within the boot
-budget, and isolate rollback steps so a rejected reset setting cannot
-skip driver restoration. Resolve the reset method discrepancy first.
-Do not replay the run scripts.
+but does not identify a GPU or firmware fault. The original serial pipe
+was not drained concurrently. The retry above addressed the host issues.
 
 ## M4.0 implementation and limits
 
@@ -115,13 +234,13 @@ QEMU and OVMF remain external. No release licensing audit.
   calls, semaphore check, group disable, RM_FREE, unload RPC, mailbox
   and RISC-V halt checks, bus mastering off and S5.
 * All of the above is source/build evidence. No live calibration,
-  numerical parity, GPU latency, actual BAR placement, GSP operation,
+  numerical parity, GPU latency, guest driver BAR checks, GSP operation,
   successful model response, actual controller shutdown or hardware HUD
   was verified. The full-model token capture and benchmark harness,
   20-case evaluation and continuous three-screen recorder were not run
   or qualified. No performance or reliability claim follows.
 
-## Media integrity
+## Original media integrity
 
 | Artifact | SHA-256 |
 |---|---|
@@ -151,7 +270,7 @@ HEALED count). No simultaneous GPU runs, no live repairs, no verified
 three-screen recording and no hardware PNG or MP4. The services never
 entered the shutdown stage. M4.4 recovery covered only the attempted pair.
 
-## Regression results
+## Original regression results
 
 * Rebuilt ordinary EFI, Qwen35 EFI without SWARM, bmnet and bmload.
   All four SHA-256 values matched the M0/M1 report both before and
@@ -175,7 +294,7 @@ entered the shutdown stage. M4.4 recovery covered only the attempted pair.
   with 2 and 3 guests. These were targeted reruns, not another full
   100-round and 180-boot campaign. Neither exercises physical devices.
 
-## Evidence and cleanup
+## Original evidence and cleanup
 
 Rig run `/mnt/nvme/projects/baremetal-swarm-ci/runs/20261215T004008Z-4453426e/`.
 Mac evidence `/Users/superalesha/dev/projects/agents/no-projects/frontier-ai-systems-2026-12/round4_2026-12-14/swarm_m4_hardware/20261215T004008Z-4453426e/`.
