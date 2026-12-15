@@ -118,9 +118,9 @@ the read-only boot CD contains the intended EFI and GSP, and that both
 weight extents in the read-only virtio payload match the input shards.
 
 This mode requires a new approved window. Recheck active clients, GPU
-availability and HDA probe budget before a run. The December 15 shoot
-ended at 28 HDMI registrations since module reload. Never count on that
-value after another assignment. The script does not reload audio.
+availability and HDA probe budget before a run. The December 15 reshoot
+ended at 10 HDMI registrations since the approved module reload.
+Recheck the live count before any further assignment. The script does not reload audio.
 Allow at least 16 GiB free in the run filesystem for temporary PPMs.
 Use the same host, working directory and launcher as above.
 

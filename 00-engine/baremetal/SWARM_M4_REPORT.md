@@ -4,6 +4,73 @@
 base `209adc2`, initial hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
 No push or PR. The input SWARM_RFC.md remains untracked.
 
+## Blind diagnosis reshoot | 15 December 2026
+
+**PASS LIVE, exit 0, run `20261215T064459Z-ec303864`.** One passing
+take in two attempts for this reshoot. This does not qualify the
+original three-clean-run gate. Source base `7000b76`, prompt changes
+`aa1b579` and `f6ceddd`. Build run `20261215T063705Z-6035bf56`.
+
+Three UEFI guests on one Linux KVM host used physical RTX 3090s via
+VFIO (Doctor 81, Witness 41, Owner c5). The Tiny C fault was staged.
+The profile 4 prompt now asks for a diagnosis and constrains output
+format without giving the explanation or formula. The report includes
+the source, units, scale, rounding contract, three failing vectors,
+two endpoint controls and a live sample. The model saw no pixels.
+
+Qwen4-35B-A3B produced the following on its first attempt:
+
+```text
+The bug is that integer division happens before multiplication, so any value below 2500 becomes 0 when divided by 2500 first. The fix is to multiply by 100 before dividing by 2500 to preserve precision.
+
+PATCH: x * 100 / 2500
+```
+
+Of 2,501 inputs, 2,475 failed before the patch. Bank B passed all
+2,501 in both directions. One A to B swap, zero rollbacks. The first
+Witness VERIFIED was 54% at 137.4 tok/s, gen 2, CRC32 0fb6e337.
+The later host check saw 56%. Owner received both RAM sources, an
+active Bank B pointer check, the question and actual swap, rollback and
+test counts. The generated reply says "then verified it with 2501
+passing tests." This reverses the test and publication order. The
+firmware tests before publishing (swarm/slot_tps.inc, .reverse and
+.publish), then peers verify the live sample. The film preserves the
+original words.
+
+The rejected take `20261215T064038Z-ac11e742` exceeded the 100 ms
+poll limit (308/267/266 ms) and recorded one RX residual each at
+Witness and Owner. Owner denied the repair and the display skipped
+a non-ASCII dash. The second build added the three measured counts
+and an ASCII punctuation constraint to Owner. No change to the
+diagnosis, parser, network gates or timing rules between takes.
+
+* Accepted take delivered 644/644, 602/602 and 661/661 network frames.
+  No residual, overflow, bad or missing frames. Poll maxima 23/21/20 ms.
+  Status p99 388.092 ms across 144 replies.
+* HDA reload before assignment reset the journal count from 28 to 4.
+  Each take added 3, ending at 10/32. Both windows restored the host.
+  COM1 q, GSP unload, BME off, S5 and three exits 0. All four GPU UUIDs
+  in nvidia, four HDMI functions in snd_hda_intel, CUDA vectorAdd 3/3,
+  no new Xid/AER, 36 AER files unchanged. Both services returned HTTP 200.
+* All four ordinary EFI hashes match the previous table below.
+  Both weight extents and GSP were checked. The second read-only
+  boot CD contains the new EFI. The shared weight ISO still contains
+  the unused first boot prefix.
+* All three 25 Hz GOP streams (1,088 frames each) and the three crops
+  of the synchronized raw file matched the PPM RGB hashes. Maximum
+  QMP request skew 31.90 ms. The 35.000 s, 1080p60 desktop edit
+  preserves 1x on all 198 dialogue and 2,440 background tokens, theme
+  changes and graph growth. Four token-free pauses were shortened.
+  Eight stills inspected, audio levels checked numerically only.
+  Mac output directory is `swarm_m4_cinema_v2/` beside the first film.
+
+| Artifact | SHA-256 |
+|---|---|
+| Second EFI | `2480c9787346e8fd92263cfbe2aaf94fe57e073de194d8a79a42aa7737a73e23` |
+| Second boot CD | `3743d314ad2789a404cb92612c735bd3b4e7e31150d8cd9ae4ba2b769ae3be0f` |
+| Weight ISO | `3474c43220d8318bfe8499b446575fac20aacb77cd871f0eefd4d4c1cdc03f1b` |
+| Desktop zoom v2 | `a7d03bab20a3ac7d82c818a1241956fba945f796b4bddfb8fb54c3a9dd320bc0` |
+
 ## Follow-up | Live GOP film, 15 December 2026
 
 **PASS LIVE, exit 0, run `20261215T054116Z-d6a973e1`.** All three
