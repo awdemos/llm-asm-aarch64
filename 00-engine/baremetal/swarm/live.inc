@@ -161,11 +161,22 @@ sw_live_step:
 %endif
     mov byte [sw_tok_tag],'R'
     lea rdi,[sw_prompt]
-    put 'You are node 3. Answer this verification question in ONE short English sentence (under 155 ASCII characters). ',10
 %ifdef SWARM_CINEMA
-    put 'Describe only the hot swap, not math. Facts: changed active pointer from Bank A to Bank B in RAM. ',10
-    put 'Both banks intact. No reboot. No OS. Mention both banks and no reboot. Under 22 words. ASCII only.',10
+    put 'You are Node 3. Answer Node 2 naturally in one short plain English sentence '
+    put '(under 150 ASCII chars, no labels or markdown) using your runtime state below.',10
+    put 'Runtime state: active=Bank '
+    lea rax,[slot_b]
+    cmp [active_bank],rax
+    jne sw_bad_dialog
+    put 'B, reboots=0, os=none, Bank A: '
+    lea rsi,[slot_a+S_SRC]
+    call sw_string
+    put ', Bank B: '
+    lea rsi,[slot_b+S_SRC]
+    call sw_string
+    put '.',10,'Question from Node 2: '
 %else
+    put 'You are node 3. Answer this verification question in ONE short English sentence (under 155 ASCII characters). ',10
     put 'Explain the live RAM bank swap and why throughput works now. No labels, formatting or newlines.',10
     put 'Bank A: '
     lea rsi,[slot_a+S_SRC]
@@ -173,8 +184,8 @@ sw_live_step:
     put 10,'Bank B: '
     lea rsi,[slot_b+S_SRC]
     call sw_string
-%endif
     put 10,'Question from node 2: '
+%endif
     lea rsi,[sw_dialog]
     call sw_string
     jmp .generate
@@ -199,15 +210,19 @@ sw_live_step:
     jb .out
     mov byte [sw_tok_tag],'Q'
     lea rdi,[sw_prompt]
-    put 'As witness node 2 send one short English message to node 3. Confirm you verified gen 2 and its working graph. '
 %ifdef SWARM_CINEMA
-    put 'Ask what changed in RAM without an OS or reboot. Under 22 words, under 140 ASCII characters. '
+    put 'You are witness Node 2. You just verified Node 3 is now gen 2 (CRC32 '
+    mov eax,[sw_confirm]
+    call sw_crc_text
+    put ') with a live throughput graph. Send Node 3 one short natural question '
+    put '(under 135 ASCII chars, no labels or markdown) asking how it patched itself in RAM without an OS or reboot.'
 %else
+    put 'As witness node 2 send one short English message to node 3. Confirm you verified gen 2 and its working graph. '
     put 'Ask node 3 to explain in one sentence what changed in RAM without reboot or OS. Under 155 ASCII characters. '
-%endif
     put 'No labels, formatting or newlines. Verified CRC32 '
     mov eax,[sw_confirm]
     call sw_crc_text
+%endif
 .generate:
     lea rax,[sw_prompt]
     sub rdi,rax

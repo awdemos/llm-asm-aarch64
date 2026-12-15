@@ -82,24 +82,21 @@ sc_step:
     mov byte [sw_tok_tag],'P'
     call sw_measure
     lea rdi,[sw_prompt]
-    put 'Send a friendly roll call chat message to your two peers. One short English line, about 18 words. '
-    put 'ASCII only, under 145 characters, no labels or formatting. '
     cmp byte [sw_id],1
     jne .respond
-    put 'As Node 1 say hello from a bare metal RTX 3090, no Linux. Ask if the others can hear you.'
+    put 'You are Node 1 running on a bare-metal RTX 3090 with no Linux. Send one short casual line '
+    put '(under 140 ASCII chars, no labels or markdown) greeting your two swarm peers and checking if everyone is online.'
     jmp sw_live_step.generate
 .respond:
     cmp byte [sw_id],2
     jne .owner
-    put 'As Node 2 confirm clear link, mention your temperature and speed, and announce switching to Matrix theme. '
+    put 'You are Node 2 on a bare-metal RTX 3090. Reply naturally to Node 1 in one short line '
+    put '(under 140 ASCII chars, no labels or markdown), include your live GPU telemetry ('
     jmp .metrics
 .owner:
-    put 'As Node 3 on GPU 3 confirm online. Mention your speed but the HUD graph is stuck at '
-    movzx eax,byte [hud_tps_hist+31]
-    call sw_decimal
-    put '%. Announce self-test. '
+    put 'You are Node 3 on GPU 3. Reply naturally to your peers in one short line '
+    put '(under 140 ASCII chars, no labels or markdown), report your live telemetry ('
 .metrics:
-    put 'Latest GPU readings: '
     number [sw_die]
     put 'C, '
     mov rax,[sw_raw]
@@ -107,7 +104,16 @@ sc_step:
     mov ecx,10
     div rcx
     call sw_decimal
-    put ' tok/s. Reply to: '
+    cmp byte [sw_id],2
+    jne .bar
+    put ' tok/s), and say you are switching your console to the Matrix theme. Peer message: '
+    jmp .peer
+.bar:
+    put ' tok/s), note that your throughput bar is stuck at '
+    movzx eax,byte [hud_tps_hist+31]
+    call sw_decimal
+    put '%, and say you are running a self-test. Peer message: '
+.peer:
     lea rsi,[sc_prior]
     call sw_string
     jmp sw_live_step.generate
