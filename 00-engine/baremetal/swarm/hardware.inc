@@ -66,6 +66,8 @@ sw_check_platform:
     cmp rcx,rdx
     jbe fail
     mov rdi,[gpu_ecam]
+    test dword [rdi+16],15       ; BAR0 is 32-bit non-prefetchable memory
+    jnz fail
     mov eax,[rdi+20]
     and eax,15
     cmp eax,12

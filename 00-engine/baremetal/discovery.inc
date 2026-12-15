@@ -298,6 +298,11 @@ scan_pci:
     and eax,-4
     jmp .save
 .memory:
+%ifdef SWARM_HW
+    ; Last qword of each 64-byte PCI record is spare. Mark only memory
+    ; BAR starts, excluding I/O ports and upper halves of 64-bit BARs.
+    bts dword [rdi+56],ecx
+%endif
     mov r8d,eax
     and eax,-16
     and r8d,6
@@ -433,9 +438,15 @@ read_bar_resources:
 .found:
     xor ebx,ebx
 .bar:
+%ifdef SWARM_HW
+    ; Firmware may pack resources after a 64-bit BAR. Query all six
+    ; indices even when the corresponding register slot has no base.
+    mov qword [resources],0
+%else
     mov r14,[r12+8+rbx*8]
     test r14,r14
     jz .next_bar
+%endif
     mov rdi,[protocol]
     mov esi,ebx
     xor edx,edx
@@ -445,6 +456,10 @@ read_bar_resources:
     test rax,rax
     js .next_bar
     mov rsi,[resources]
+%ifdef SWARM_HW
+    test rsi,rsi
+    jz fail
+%endif
     cmp byte [rsi],0x8a
     jne .release
     cmp word [rsi+1],43
@@ -452,15 +467,44 @@ read_bar_resources:
     cmp byte [rsi+3],0          ; ACPI address space type Memory
     jne .release
     mov rax,[rsi+14]
+%ifdef SWARM_HW
+    test rax,rax
+    jz .release
+%else
     cmp rax,r14
     jne .release
+%endif
     mov rdx,[rsi+38]
     test rdx,rdx
     jz .release
     mov rcx,rdx
     add rcx,rax
     jc fail
+%ifdef SWARM_HW
+    ; r12 and r13 refer to the exact segment:bus:device.function from
+    ; GetLocation. Keep EBX as the firmware index, not the ECAM slot.
+    xor r8d,r8d
+    mov r9d,6
+.match:
+    bt dword [r12+56],r8d
+    jnc .advance
+    cmp rax,[r12+8+r8*8]
+    jne .advance
+    cmp r9d,6
+    jne fail                    ; ambiguous ECAM base
+    mov r9d,r8d
+.advance:
+    inc r8d
+    cmp r8d,6
+    jb .match
+    cmp r9d,6
+    je fail                     ; no corresponding memory BAR
+    cmp qword [r13+8+r9*8],0
+    jne fail                    ; two descriptors for the same aperture
+    mov [r13+8+r9*8],rdx
+%else
     mov [r13+8+rbx*8],rdx
+%endif
     mov rdi,rax
     shr rdi,32
     jz .gop
