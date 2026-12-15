@@ -4,7 +4,144 @@
 base `209adc2`, initial hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
 No push or PR. The input SWARM_RFC.md remains untracked.
 
-## Current result | watchdog and virtio retry, 04:25-04:26 MSK
+## Current result | BAR matching, 04:35-04:36 MSK
+
+**M4.1 NO-GO, GPU 3 cycle 1, 0/3 qualified.** The loader and QMP now
+agree on all three GA102 memory BARs. FWSEC, GSP initialization,
+M2 compute and DMA, and engine initialization succeeded. The guest
+then printed `SW NO-GO` before the smoke response and network READY.
+It drained and powered off through S5. The stop gate ended hardware
+testing immediately. Only GPU 3 required recovery, which passed.
+
+### BAR fix and preflight
+
+Commit `5b0c49e550c67e570329b9e88ff6bd607b2e4766` changes only
+the SWARM_HW build. In discovery.inc the ECAM scan marks memory BAR
+starts, excluding I/O and upper halves of 64-bit BARs. For the PCI I/O
+handle at that segment and BDF, the loader queries all six
+GetBarAttributes indices. Each valid memory descriptor with nonzero
+base and length must match exactly one ECAM base. The loader stores its
+length at the matched register slot. Unknown and ambiguous bases and
+duplicate descriptors fail. No BAR sizing writes are needed.
+The platform check requires 32-bit non-prefetchable BAR0 and 64-bit
+prefetchable BAR1 and BAR3. The size, alignment, GOP separation and
+bridge checks remain in force.
+
+* A native assembly test of the match loop passed with shuffled 64-bit
+  bases, duplicate descriptors, I/O, upper halves, unknown and
+  ambiguous bases. This test used synthetic records.
+* Ordinary EFI, Qwen35 EFI, bmnet and bmload matched the four
+  SWARM_M0_M1_REPORT.md hashes byte for byte. SWARM_SIM.EFI also
+  matched its previous digest. Both test-swarm and test-swarm-hw
+  passed, as did verify, Tiny C, HTTP security, test-net, test-bmload
+  and fuzz-replay. The long CPU_SIM campaigns were not repeated.
+  Host tests passed for delayed QMP, early serial and stderr capture,
+  asynchronous reset detection and isolated rollback errors.
+* Original ISO, GSP, GGUF and PLE hashes matched the inputs below.
+  Read-back verified the ESP files and both complete shard extents.
+  The 1.5x memory requirement was 48,054,811,056 bytes for the
+  20,516,282,464-byte GGUF and 11,520,258,240-byte PLE. Each VM had
+  64 GiB. Original inputs were unchanged.
+
+| Artifact | SHA-256 |
+|---|---|
+| SWARM_QWEN35.EFI | `050bd18394043d5e11a820b9dae0942365930c5c60c5231e22e97e7c5bade347` |
+| Full RO ISO, 32,145,604,608 bytes | `0402259b493634d047da5f4ff7d421fb62f9a2593e30684664a7d5f049211d66` |
+| RO optical prefix, 104 MiB | `f7337170c5382d1bb29c14e82e9dae51b524165d062d895d7f15584883e37c55` |
+
+### Full-media tests before VFIO
+
+Both no-GPU boots read both shards, printed `WDT OK` and
+`SW CFG GOP S5 OK`, then halted at the expected zero-GA102
+`M0 ERROR 0000000000000000`. Each exited 0 on host-qmp-quit with
+zero resets. The times below are single COM1 observations with the
+host page cache left intact. The NVMe run recovered the previously
+missing 32 MiB BAR2 length.
+
+| Device | GGUF + PLE, s | Memory BARs matched to QMP (base / bytes) |
+|---|---:|---|
+| Emulated NVMe | 20.969904 | BAR0 0xc1000000 / 0x4000, BAR2 0x2000000000 / 0x2000000 |
+| virtio-blk-pci | 9.547531 | BAR1 0xc1231000 / 0x1000, BAR4 0x2000000000 / 0x4000 |
+
+### Physical cycle and stop
+
+Only host c5:00.0/.1, group 18, was assigned to node 3. QEMU PID
+626570 used virtio-blk-pci, a 128 GiB q35 hole, X-PciMmio64Mb=131072,
+std VGA, e1000 with a socketpair, and private VARS, fw_cfg and QMP.
+QMP startup took 8.240 s. Guest 01:00.0 was 10de:2204.
+
+| Resource | ECAM base | Loader and QMP length |
+|---|---|---:|
+| BAR0 | 0xc1000000 | 16 MiB |
+| BAR1 | 0x2000000000 | 32 GiB |
+| BAR3 | 0x2800000000 | 32 MiB |
+
+| Seconds from Popen | Guest observation |
+|---:|---|
+| 14.056787 | WDT OK |
+| 15.337886-21.442218 | Full GGUF and PLE loaded in 6.104332 s |
+| 21.966386-21.968522 | SW CFG GOP S5 OK, SW BAR0/1/3 16M/32G/32M GOP separate, ExitBootServices |
+| 22.262295 | VBIOS FWSEC PARSED OK |
+| 24.068484 | GSP_INIT_DONE, result 0 |
+| 24.107935 | M2 PASS, 256/256 SM86 threads and GDDR6X DMA, endpoints 0x1000 and 0x12fd |
+| 27.185967 | First byte of ENGINE READY after weight upload and packing |
+| 27.597387 | SW NO-GO and SW DRAIN in one COM1 read |
+| 27.831666 | SW FENCES FREE UNLOAD HALTED BME_OFF after GSP event 0x100c with result 0 |
+| 27.832138 | ACPI S5 shutdown |
+
+The guest initiated the failure drain itself. No operator COM1 q
+was sent. QMP recorded guest-shutdown with guest=true, zero RESET
+events and no host quit. QEMU exited 0 after 28.955 s. The launcher
+exited 1 because qualification failed. No SW SMOKE, SW READY, status
+or beacon was observed. The unload marker is guest evidence.
+
+**Cause unresolved.** The last byte of the ENGINE READY line preceded
+SW NO-GO by 410.478 ms. In qwen35/bm_qwen35_main.asm:257-330 the
+engine announces initialization before network setup and entry into
+the swarm loop. The 300 ms static address check in swarm/config.inc
+could explain part of this interval. Its completion is unconfirmed.
+The pre-smoke checks in swarm/hardware.inc:201-407 share sw_bad_run
+at line 481. They cover network readiness, owner slot setup, prompt
+and context bounds, early EOS, output length, decode timing, BAR0
+temperature, VRAM accounting and sample validation. The smoke marker
+requires 16 decode steps and nonempty aggregate output. The logs
+identify neither the failing check nor the number of completed steps.
+A diagnostic build should record a distinct stage and reason for each
+failure, network state, node ID, token count and, only if sampled, raw
+sensor and VRAM values. Keep every existing rejection threshold.
+
+### Recovery and scope
+
+All VFIO descriptors closed. Group access and overrides were removed,
+nvidia and snd_hda_intel rebound, persistence returned enabled and
+c5:00.0 retained flr. CUDA vectorAdd passed on GPU 3 by UUID
+`GPU-f3f23280-5984-c476-1839-3c58cc305a02` with 50,000 elements.
+The card returned to 1 MiB. Preflight, recovery and delayed recheck
+JSON were identical, including all four BDF/UUID pairs, PCI resources,
+open clients, services and 12 AER files. No new Xid, AER or IOMMU
+fault appeared. The audio detach warning recurred and HDMI inputs
+registered again. No global reset or host network change was made.
+The run's QEMU processes, sockets, scratch media and staged copy
+were removed.
+
+GPU 0 was excluded. GPU 2 and GPU 1 had zero assignments.
+ruach-studio (PID 2498) and comfyui (PID 2481) stayed active/running
+throughout. Both 3003/health and 8188/queue returned HTTP 200 before
+and after recovery and at recheck. Cycles 2 and 3, M4.2 and M4.3
+were blocked. There are no verified Qwen4 output tokens, live
+temperatures, tok/s, A4 timings, paired benchmarks, case scores,
+three-node repairs, screenshots or video from this run.
+
+The Mac copy passed all 79 SHA-256 checks. Replaying timing.py,
+markers.py and barcheck.py reproduced timeline.log, markers.log
+and bar-gpu3-1.log exactly. The archive includes COM1 byte timing,
+QMP, PCI, rollback, kernel and health records. Its manifest SHA-256
+is `25f7c2ff784bcccd407cf65578dd13c082b8d7fd66ee96c131ec930221b96c50`.
+
+* Rig: `/mnt/nvme/projects/baremetal-swarm-ci/runs/20261215T013214Z-04c9cf66/`
+* Mac: `/Users/superalesha/dev/projects/agents/no-projects/frontier-ai-systems-2026-12/round4_2026-12-14/swarm_m4_hardware/20261215T013214Z-04c9cf66/`
+
+## Previous retry | watchdog and virtio, 04:25-04:26 MSK
 
 **M4.1 NO-GO.** GPU 3 passed host recovery but is **0/3 qualified**.
 The guest read both full shards, found one GA102 and printed
