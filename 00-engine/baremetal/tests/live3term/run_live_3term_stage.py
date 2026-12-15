@@ -9,11 +9,13 @@ import os
 import re
 import resource
 import selectors
+import shutil
 import signal
 import socket
 import stat
 import subprocess as sp
 import sys
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -22,6 +24,7 @@ from pathlib import Path
 from time import monotonic as now
 from time import sleep
 
+from gop import Take, verify_notes
 from host import Card
 from streams import Capture
 from wire import FIELDS, Wire
@@ -95,8 +98,12 @@ class Feed:
                 self.disconnect()
 
 
+event_lock = threading.Lock()
+
+
 def record(kind, *data):
-    print(json.dumps([now(), kind, *data], separators=(",", ":")), file=events)
+    with event_lock:
+        print(json.dumps([now(), kind, *data], separators=(",", ":")), file=events)
 
 
 def checkall():
@@ -123,13 +130,17 @@ def online():
 
 def verify(wire):
     first, last = node3.events[0], node3.events[-1]
-    assert first["health"] == "2" and first["crc"] == "c88fa686" and first["gen"] == "1"
+    assert first["health"] == ("1" if args.cinema else "2")
+    assert first["crc"] == "c88fa686" and first["gen"] == "1"
     assert last["health"] == "4" and last["gen"] == "2" and last["crc"] != first["crc"]
     assert last["tested"] == last["reverse"] == "2501"
     assert first["sha_a"] == last["sha_a"] and last["sha_b"] != first["sha_b"]
     assert last["swaps"] == "1" and last["rollback"] == "0"
     assert int(node2.events[-1]["confirm"]) == int(last["crc"], 16)
     assert wire.fault["bar_pct"] == 0 and wire.fault["gen"] == 1
+    if args.cinema:
+        verify_notes(nodes, wire)
+        assert last["crc"] == "0fb6e337"
     h = wire.healed
     assert h["sample_id"] > wire.fault["sample_id"] and h["gen"] == h["sample_gen"] == 2
     assert (
@@ -193,7 +204,7 @@ def transcript():
 
 
 def live(stack):
-    wire = Wire(list(nodes), stack, record)
+    wire = Wire(list(nodes), stack, record, cinema=args.cinema)
     for n, m in nodes.items():
         keys = b"".join(
             wire.keys.get(tuple(sorted((n, p))), bytes(32)) for p in [1, 2, 3]
@@ -219,7 +230,7 @@ def live(stack):
         wire.buf[n] = b""
         m.pos = 0
         m.events = []
-        m.tokens = {tag: bytearray() for tag in "SBDQR"}
+        m.tokens = {tag: bytearray() for tag in "SPBDQR"}
         m.stats = []
         m.tree = False
     for m in nodes.values():
@@ -229,6 +240,7 @@ def live(stack):
     announced = started = success = frozen = subscribed = None
     tick = 0
     panes = []
+    take = None
     try:
         while True:
             wire.parse(0.0015)
@@ -328,7 +340,7 @@ def live(stack):
                 if (
                     len(wire.ready) != 3
                     or len(wire.status) != 6
-                    or not wire.fault
+                    or (not args.cinema and not wire.fault)
                     or not online()
                 ):
                     continue
@@ -338,6 +350,8 @@ def live(stack):
                 control(ready, "READY_FOR_RECORD")
                 print("READY_FOR_RECORD", folder, flush=True)
                 record("READY_FOR_RECORD")
+                if args.cinema:
+                    take = Take(nodes, record)
                 if auto:
                     for m in nodes.values():
                         out = stack.enter_context(open(m.name + ".ansi", "xb"))
@@ -357,6 +371,13 @@ def live(stack):
                         )
             if not started:
                 assert t - announced < 600, "record wait expired"
+                if take:
+                    if t < take.start + 3.5:
+                        continue
+                    send(node1, b"g")
+                    started = t
+                    ready.unlink()
+                    continue
                 if not connected():
                     subscribed = None
                     continue
@@ -373,7 +394,7 @@ def live(stack):
                 ready.unlink()
                 continue
             assert t - started < 60, "incident timeout"
-            if not frozen and not connected():
+            if not frozen and not take and not connected():
                 raise RuntimeError("subscriber lost")
             if (
                 not success
@@ -386,9 +407,12 @@ def live(stack):
                 verify(wire)
                 success = t
                 print("GO to RX reply", t - started, flush=True)
-            if success and not frozen and t - success >= 4:
+            if success and not frozen and t - success >= (5.8 if args.cinema else 4):
                 assert online()
                 record("DONE", t - started)
+                if take:
+                    ended, take = take, None
+                    ended.close()
                 control(done, "DONE")
                 for m in nodes.values():
                     send(m, b"f")
@@ -423,6 +447,8 @@ def live(stack):
                 break
     finally:
         pool.shutdown(wait=True)
+        if take:
+            take.close()
         for m in nodes.values():
             m.feed.disconnect()
         for p in panes:
@@ -770,9 +796,14 @@ if __name__ == "__main__":
         help="attach three real pane consumers and trigger after LIVE",
     )
     group.add_argument(
+        "--cinema", action="store_true", help="SWARM_CINEMA EFI, automatic GOP take"
+    )
+    group.add_argument(
         "--check", action="store_true", help="preflight only, no service or PCI changes"
     )
+    parser.add_argument("--media", type=Path, default=here / "media.json")
     args = parser.parse_args()
+    args.media = args.media.resolve()
     auto = args.auto_go
     os.umask(0o077)
     if "RIG_RUN_DIR" not in os.environ:
@@ -785,7 +816,18 @@ if __name__ == "__main__":
                 sys.executable,
                 "-Bu",
                 str(Path(__file__).resolve()),
-                *sys.argv[1:],
+                # rig-task changes directory before re-executing us.
+                "--media",
+                str(args.media),
+                *[
+                    flag
+                    for flag, enabled in (
+                        ("--cinema", args.cinema),
+                        ("--auto-go", auto),
+                        ("--check", args.check),
+                    )
+                    if enabled
+                ],
             ],
         )
     folder = Path(os.environ["RIG_RUN_DIR"]).resolve()
@@ -800,7 +842,12 @@ if __name__ == "__main__":
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, cancel)
-        manifest = json.loads((here / "media.json").read_text())
+        manifest = json.loads(args.media.read_text())
+        if not args.check:
+            assert args.cinema == bool(manifest.get("cinema"))
+        if args.cinema:
+            # Three 1280x800 PPM files per tick through the capture deadline.
+            assert shutil.disk_usage(folder).free >= 16 << 30
         iso = Path(manifest["dir"]) / "swarm.iso"
         for name in ["esp.iso", "swarm.iso"]:
             media = iso.parent / name

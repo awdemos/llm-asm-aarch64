@@ -55,7 +55,8 @@ def checksum(data):
 
 
 class Wire:
-    def __init__(self, ids, stack, log_event):
+    def __init__(self, ids, stack, log_event, cinema=False):
+        self.cinema = cinema
         self.log_event = log_event
         self.ids = ids
         self.sel = stack.enter_context(selectors.DefaultSelector())
@@ -66,6 +67,7 @@ class Wire:
         self.sent = {n: 0 for n in ids}
         self.fault = self.healed = None
         self.dialog = {}
+        self.notes = {}
         self.patch = None
         self.requests, self.responses, self.started = {}, {}, {}
         self.latest, self.last_ask = {}, {}
@@ -154,7 +156,7 @@ class Wire:
                     assert obj["hops"] == 0
                     self.chat.remove((p, n, obj["reply_to"]))
                 else:
-                    assert kind in ("sos", "result")
+                    assert kind in ("sos", "result") or (self.cinema and kind == "note")
             return
         assert sport == 8080 and pair == (p, n)
         digest, path, request = self.requests[x]
@@ -263,6 +265,8 @@ class Wire:
             if path == b"/swarm/patch":
                 self.patch = obj
             if path == b"/swarm/msg":
+                if obj["kind"] == "note":
+                    self.notes[n, p] = bytes.fromhex(obj["text_hex"])
                 self.dialog[obj["kind"]] = (n, p, bytes.fromhex(obj["text_hex"]))
         if kind == "response" and path == b"/swarm/status":
             if n == 3 and p == 2:

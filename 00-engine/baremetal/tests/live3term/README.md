@@ -105,3 +105,50 @@ Verify the packed EFI, GSP, GGUF and PLE before pointing a new local
 media.json at the fresh directory and digests. The 104 MiB prefix boots
 from a read-only CD drive. All three VMs read the same 32,145,604,608-byte
 ISO via virtio-blk and use their own 64 GiB RAM and OVMF variable stores.
+
+## Live split-screen capture
+
+Use a separate capture build. The ordinary SWARM=1 image still supports
+the earlier UART workflow. Build the ISO as above, adding
+`NASMFLAGS=-DSWARM_CINEMA` to `make SWARM=1 iso`. Use a fresh scratch
+directory and keep the resulting manifest separate from media.json.
+Set `cinema` to true in the new JSON alongside `dir`, `swarm.iso` and
+`esp.iso`. The latter two values are the SHA-256 digests. Check that
+the read-only boot CD contains the intended EFI and GSP, and that both
+weight extents in the read-only virtio payload match the input shards.
+
+This mode requires a new approved window. Recheck active clients, GPU
+availability and HDA probe budget before a run. The December 15 shoot
+ended at 28 HDMI registrations since module reload. Never count on that
+value after another assignment. The script does not reload audio.
+Allow at least 16 GiB free in the run filesystem for temporary PPMs.
+Use the same host, working directory and launcher as above.
+
+```sh
+python3 -Bu run_live_3term_stage.py --check --media /path/to/cinema.json
+python3 -Bu run_live_3term_stage.py --cinema --media /path/to/cinema.json
+# After PASS LIVE and recovery, supply the printed run directory.
+python3 -B encode_gop.py /path/to/run
+```
+
+* No Terminal clients or external go file are needed. After all six
+  directed status exchanges the host starts parallel QMP screendumps
+  and sends g to **Doctor** 3.5 seconds into the take. Only SWC2 mode 4
+  is accepted by this build. P records carry the three generated roll
+  calls. Each signed note must match the sender's tokens and each
+  receiver's RX record. S and B are non-chat smoke and throughput work.
+* The Owner's self-test starts after roll call. The UI follows the
+  original authenticated patch route and exhaustive replacement tests.
+  The Witness also requires CRC 0fb6e337. Waits between turns leave the
+  scheduler running. No token sleeps, guest shell or HTTP model routes.
+  The header is WM chrome. The stage takes local input on COM1.
+* Each event starts with a host monotonic timestamp in seconds. GOP
+  carries frame-zero time and the rate. Each frame carries node, index,
+  deadline, QMP request and completion times. THEME reports preset,
+  presentation through sfence, ticks/ms and RAM repaint in TSC ticks.
+  The final hold is 5.8 seconds so the last reply has time in focus
+  before the wide shot. The shutdown and recovery gates are unchanged.
+* The encoder uses FFmpeg with libx264rgb lossless at 25 Hz. It leaves
+  the source PPMs intact. Verify frame counts and RGB hashes before
+  discarding temporary samples. External editing must preserve elapsed
+  time and the same frame index on all three nodes.
