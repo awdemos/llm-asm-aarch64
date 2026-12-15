@@ -106,6 +106,22 @@ entry:
 %elifdef QWEN35_ENGINE
 %ifdef SWARM_HW
     call sw_config
+    ; Two full BlockIO shards can outlast the boot manager's 5 minute
+    ; watchdog. The hardware launcher enforces the 900 s boot deadline.
+    ; efi_call supplies the aligned Microsoft x64 frame and shadow space.
+    xor edi,edi                         ; Timeout = 0 (disable)
+    xor esi,esi                         ; WatchdogCode
+    xor edx,edx                         ; DataSize
+    xor ecx,ecx                         ; WatchdogData
+    boot_call 256                       ; EFI_BOOT_SERVICES.SetWatchdogTimer
+    test rax,rax
+    jz .wdt_ok
+    push rax
+    say k_sw_wdt_error
+    pop rax
+    jmp fail
+.wdt_ok:
+    say k_sw_wdt_ok
 %endif
     call load_qwen35_payloads
 %else

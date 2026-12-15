@@ -23,6 +23,10 @@ font:
 %include "font8x8.inc"
 welcome: db `M0 EFI x64 / boot-device filesystem\r\n`,0
 failure: db `M0 ERROR `,0
+%ifdef SWARM_HW
+k_sw_wdt_ok:    db `WDT OK\r\n`,0
+k_sw_wdt_error: db `WDT ERR\r\n`,0
+%endif
 survived: db `ExitBootServices OK / private stack GDT IDT CR3 active`,0
 k_retry: db ` stale-key retries=`,0
 k_bdf: db `PCI seg:BDF=`,0
