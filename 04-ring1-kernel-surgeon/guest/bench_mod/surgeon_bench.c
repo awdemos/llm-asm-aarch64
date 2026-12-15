@@ -107,9 +107,44 @@ static ssize_t bench_write(struct file *file, const char __user *ubuf,
     if (strncmp(g_kbuf, "exec ", 5) == 0) {
         g_code_hex[0] = '\0';
         g_patch_hex[0] = '\0';
-        parsed = sscanf(g_kbuf + 5, "%255s %u %u %127s %llx %llx",
-                        g_code_hex, &patch_off, &patch_len, g_patch_hex,
-                        &expect_out, &expect_ret);
+        /* Bounded, sscanf-free token parse into a local copy. */
+        {
+            char args[sizeof(g_kbuf)];
+            strscpy(args, g_kbuf + 5, sizeof(args));
+            char *cursor = args;
+            int ti = 0;
+
+            while (ti < 6) {
+                while (*cursor == ' ' || *cursor == '\t')
+                    cursor++;
+                if (!*cursor)
+                    break;
+                char *end = cursor;
+                while (*end && *end != ' ' && *end != '\t')
+                    end++;
+                *end = '\0';
+                if (ti == 0) {
+                    strscpy(g_code_hex, cursor, sizeof(g_code_hex));
+                } else if (ti == 1) {
+                    if (kstrtouint(cursor, 10, &patch_off) != 0)
+                        break;
+                } else if (ti == 2) {
+                    if (kstrtouint(cursor, 10, &patch_len) != 0)
+                        break;
+                } else if (ti == 3) {
+                    strscpy(g_patch_hex, cursor, sizeof(g_patch_hex));
+                } else if (ti == 4) {
+                    if (kstrtoull(cursor, 16, &expect_out) != 0)
+                        break;
+                } else if (ti == 5) {
+                    if (kstrtoull(cursor, 16, &expect_ret) != 0)
+                        break;
+                }
+                ti++;
+                cursor = end + 1;
+            }
+            parsed = ti;
+        }
         if (parsed != 6) {
             snprintf(last_result, sizeof(last_result),
                      "BENCH_RESULT status=FAIL reason=bad_args parsed=%d", parsed);
