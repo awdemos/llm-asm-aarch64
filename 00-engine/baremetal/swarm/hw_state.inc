@@ -20,3 +20,4 @@ sw_pci: resq 1
 sw_display: resb 4*88
 sw_display_pos: resd 1
 sw_last_poll: resq 1
+sw_therm_raw: resd 1

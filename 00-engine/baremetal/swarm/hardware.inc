@@ -201,16 +201,17 @@ sw_preserve_io:
 sw_measure:
     mov rdi,[gpu_bar0]
     mov eax,[rdi+0x20460]
+    mov [sw_therm_raw],eax       ; retain the exact sample for the error path
     cmp eax,-1
-    je sw_bad_run
+    je sw_bad_therm_read
     bt eax,29
-    jnc sw_bad_run
+    jnc sw_bad_therm_valid
     and eax,0x1fff8
     shr eax,8
     test eax,eax
-    jz sw_bad_run
+    jz sw_bad_therm_zero
     cmp eax,88
-    jae sw_bad_run
+    jae sw_bad_therm_limit
     mov [sw_die],rax
     mov rcx,[hud_wait_tot]
     test rcx,rcx
@@ -233,10 +234,10 @@ sw_measure:
     mov [sw_total],rax
     mov rdx,[m2_vram_limit]
     sub rdx,[m2_vram_cur]
-    jc sw_bad_run
+    jc sw_bad_vram_range
     shr rdx,20
     sub rax,rdx
-    jbe sw_bad_run
+    jbe sw_bad_vram_used
     mov [sw_used],rax
     call net_now_ms
     mov [sw_hw_stamp],rax
@@ -252,7 +253,7 @@ sw_begin:
     pop rdx
     pop rcx
     cmp rcx,1400
-    ja sw_bad_run
+    ja sw_bad_prompt_len
     mov rdi,[agent_fam_ptr]
     mov esi,CHAT_ROLE_USER
     lea r8,[agent_tok_ids]
@@ -269,7 +270,7 @@ sw_begin:
     lea rsi,[rbx+rax]
     lea rax,[rsi+544]
     cmp rax,[llm_info_cur+LLM_INFO_CTX_MAX]
-    ja sw_bad_run
+    ja sw_bad_ctx_limit
     lea rdi,[agent_tok_ids]
     call llm_hal_prefill
     call llm_hal_greedy_head
@@ -343,7 +344,7 @@ sw_decode:
     shl rdx,32
     or rax,rdx
     sub rax,[sw_decode_start]
-    jbe sw_bad_run
+    jbe sw_bad_decode_tsc
     mov rcx,rax
     imul rax,[net_tsc_per_ms],10000
     xor edx,edx
@@ -353,7 +354,7 @@ sw_decode:
     call sw_measure
     call sw_push_sample
     test rax,rax
-    js sw_bad_run
+    js sw_bad_sample
     clc
     ret
 .too_long:
@@ -370,7 +371,7 @@ sw_story_begin:
 sw_hardware_run:
     mov byte [draw_enabled],0
     cmp byte [net_up],1
-    jne sw_bad_run
+    jne sw_bad_net_init
     call llm_hal_refresh_info
     mov rdi,[llm_info_cur+LLM_INFO_ARCH_PTR]
     mov rsi,[llm_info_cur+LLM_INFO_NAME_PTR]
@@ -384,26 +385,26 @@ sw_hardware_run:
     cmp byte [sw_id],3
     jne .smoke
     cmp byte [sw_cfg+6],1
-    jne sw_bad_run
+    jne sw_bad_owner_cfg
     call slot_seed
     test eax,eax
-    jz sw_bad_run
+    jz sw_bad_seed
     call sw_seal_a
     call sw_baseline
     test eax,eax
-    jz sw_bad_run
+    jz sw_bad_baseline
 .smoke:
     call sw_story_begin
 .more:
     mov eax,[sw_token]
     cmp eax,[llm_info_cur+LLM_INFO_TOK_IM_END]
-    je sw_bad_run
+    je sw_bad_smoke_eos
     call sw_decode
-    jc sw_bad_run
+    jc sw_bad_smoke_len
     cmp dword [sw_ntok],16
     jb .more
     cmp dword [sw_out_len],0
-    je sw_bad_run
+    je sw_bad_smoke_empty
     say sw_smoke
     say sw_output
     call nl
@@ -413,7 +414,7 @@ sw_hardware_run:
     mov edi,[sw_raw]
     call slot_ref
     cmp al,[hud_tps_hist+31]
-    je sw_bad_run
+    je sw_bad_fault_test
     mov byte [sw_fault],1
     mov byte [sw_health],2
     mov word [sw_code],101
@@ -434,9 +435,9 @@ sw_hardware_run:
     cmp byte [sw_stop],0
     jne sw_shutdown
     cmp byte [net_up],1
-    jne sw_bad_run
+    jne sw_bad_net_lost
     cmp byte [sw_fence_failed],0
-    jne sw_bad_run
+    jne sw_bad_fence
     call net_now_ms
     cmp byte [sw_dirty],0
     jne .draw
@@ -477,9 +478,72 @@ sw_hardware_run:
     call sw_story_begin
     jmp .loop
 
-; Local COM1 'q' is observed only between HAL calls, never inside RX.
+; Only the failed branch writes COM1. Do not re-read MMIO on the
+; failure path. bar0_therm is zero until the first sample is taken.
+%macro sw_fail_site 1
+    %defstr %%code %1
+sw_bad_ %+ %1:
+    lea rdi,[rel %%msg]
+    jmp sw_bad_run
+%%msg: db 'SW NO-GO code=',%%code,0
+%endmacro
+sw_fail_site therm_read
+sw_fail_site therm_valid
+sw_fail_site therm_zero
+sw_fail_site therm_limit
+sw_fail_site vram_range
+sw_fail_site vram_used
+sw_fail_site prompt_len
+sw_fail_site ctx_limit
+sw_fail_site decode_tsc
+sw_fail_site sample
+sw_fail_site net_init
+sw_fail_site owner_cfg
+sw_fail_site seed
+sw_fail_site baseline
+sw_fail_site smoke_eos
+sw_fail_site smoke_len
+sw_fail_site smoke_empty
+sw_fail_site fault_test
+sw_fail_site net_lost
+sw_fail_site fence
+%unmacro sw_fail_site 1
+
+sw_d_net:    db ' net=',0
+sw_d_ntok:   db ' ntok=',0
+sw_d_raw:    db ' raw=',0
+sw_d_therm:  db ' bar0_therm=',0
+sw_d_cur:    db ' vram_cur=',0
+sw_d_lim:    db ' vram_lim=',0
+sw_d_fb:     db ' usable_fb=',0
+sw_d_ctx:    db ' ctx=',0
+sw_d_id:     db ' node=',0
 sw_bad_run:
-    say sw_aborted
+    call puts
+    say sw_d_net
+    movzx eax,byte [net_up]
+    call print_dec
+    say sw_d_ntok
+    mov eax,[sw_ntok]
+    call print_dec
+    say sw_d_raw
+    mov rax,[sw_raw]
+    call print_dec
+    say sw_d_therm
+    mov eax,[sw_therm_raw]
+    call hex
+    field sw_d_cur,[m2_vram_cur]
+    field sw_d_lim,[m2_vram_limit]
+    field sw_d_fb,[m1_usable_fb]
+    say sw_d_ctx
+    mov rax,[llm_info_cur+LLM_INFO_CTX_MAX]
+    call print_dec
+    say sw_d_id
+    movzx eax,byte [sw_id]
+    call print_dec
+    call nl
+
+; Local COM1 'q' is observed only between HAL calls, never inside RX.
 sw_shutdown:
     say sw_draining
     mov byte [sw_online],0
