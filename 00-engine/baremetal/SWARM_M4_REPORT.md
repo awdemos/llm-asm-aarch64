@@ -1,12 +1,170 @@
 # Bare-metal swarm M4 | NO-GO on GPU 3, cycle 1
 
 15 December 2026 (MSK). Local branch `alesha-pro/baremetal-swarm`,
-base `209adc2`, hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
+base `209adc2`, initial hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
 No push or PR. The input SWARM_RFC.md remains untracked.
 
-## Current result | authorized retry, 04:05-04:15 MSK
+## Current result | watchdog and virtio retry, 04:25-04:26 MSK
 
-**M4.1 stopped on a real guest reset during the PLE read.** The longer QMP
+**M4.1 NO-GO.** GPU 3 passed host recovery but is **0/3 qualified**.
+The guest read both full shards, found one GA102 and printed
+`SW CFG GOP S5 OK`. Its BAR3 length was missing. The platform check
+stopped the guest before GPU MMIO, FWSEC, GSP initialization and M2.
+Neither a Qwen4 smoke response nor network READY was reached. There
+was no guest reset. No further physical run followed this failure.
+
+### Loader, media and host checks
+
+* Commit `2cf1159cd4e1b30d4aec45edead7c60a18aecf11` calls
+  SetWatchdogTimer(0, 0, 0, NULL) before loading the payloads under
+  SWARM_HW only. The existing efi_call adapter aligns RSP to 16 bytes,
+  reserves 48 bytes including the 32-byte shadow space and maps the
+  arguments to RCX, RDX, R8 and R9. Nonzero status prints WDT ERR and
+  stops. WDT OK was observed in both no-GPU and physical runs.
+  The external 900 s deadline remains active. The faster disk and
+  watchdog changes were introduced together, so the earlier 300 s
+  reset remains consistent with a watchdog timeout but is unproven.
+* Fresh checks of the original ISO, GSP and both shards matched the
+  source digests below. Both ESP files and both extents were read back
+  and verified. GGUF + PLE requires 48,054,811,056 bytes with the 1.5x
+  margin. The VM had 68,719,476,736 bytes. The new 32,145,604,608-byte
+  raw ISO and its 104 MiB optical prefix were read-only. The prefix
+  ends before ASMLGGUF, so the guest must read the payload from the
+  second device. No original input was modified.
+* Ordinary EFI, Qwen35 EFI, bmnet and bmload matched the four reference
+  hashes in SWARM_M0_M1_REPORT.md. The SWARM_CI image matched the
+  original regression hash below. Offline verify, Tiny C, HTTP security,
+  test-net, test-bmload, fuzz-replay, test-swarm and test-swarm-hw
+  exited 0. The earlier long CPU_SIM campaigns were not repeated.
+  The first stock build wrapper stopped because input hashing was
+  still in progress. The final gate verified all inputs before VFIO.
+
+| Retry artifact | SHA-256 |
+|---|---|
+| SWARM_QWEN35.EFI | `51b4b234633b79fac69cd5b130fe580bc161b9ce64b5a1956a0526f93ec3f126` |
+| Full RO ISO | `ceab5181a38a5732bcd48253430aee0c413d6dc01671857be4d9571108c38962` |
+| RO optical prefix | `3bd6221c59bf1c31dabce0a5e9245898c76f1bce56bf78b0641e37ea7c64001b` |
+
+### Full-size reads and QMP monitoring
+
+The external launcher starts independent serial and stderr readers
+at Popen. A third thread continuously records QMP messages with
+monotonic timestamps from the greeting onward. Only replies go to
+the command queue. A test delivered an unsolicited guest-reset with
+the process still alive, interleaving a RESUME event with a command
+reply. The event woke the monitor. The delayed handshake, two
+200,000-byte streams and isolated rollback EINVAL tests also passed.
+
+The first no-GPU virtio run reached the expected halt, then the reader
+reported ECONNRESET after QEMU logged host-qmp-quit. The launcher now
+accepts that socket close only after SHUTDOWN and checks the event
+reason and process exit separately. The complete no-GPU test was
+rerun successfully before assigning c5. The NVMe comparison used the
+same EFI and media in a separate no-VFIO VM after the physical stop.
+
+| Run | GGUF s | PLE s | Combined s | Time to SW CFG GOP S5 OK from launch, s |
+|---|---:|---:|---:|---:|
+| No GPU, virtio-blk-pci | 6.089 | 3.559 | 9.649 | 14.521 |
+| GPU 3, virtio-blk-pci | 3.971 | 2.498 | 6.469 | 21.716 |
+| No GPU, emulated NVMe | 15.291 | 8.794 | 24.086 | 29.148 |
+
+Each measured run read all 19,565 MiB of GGUF and 10,986 MiB of PLE
+as displayed by the loader. Times come from serial byte offsets at
+the start and completion markers. The host page cache was not flushed.
+These single observations measure guest loading, not sustained device
+bandwidth. Both no-GPU runs saw zero GA102s, reached the expected
+`M0 ERROR 0000000000000000` halt and exited 0 on QMP quit. All three
+runs recorded only host-qmp-quit as their shutdown reason.
+
+### Why the physical cycle stopped
+
+Before the physical boot a handle check found a transient client after
+the audio function had moved to VFIO. The launcher rolled back audio,
+overrides and persistence. The GPU function never left nvidia in that
+transaction and no VM started. The observed PID had exited before
+identification. Subsequent samples saw short-lived nvidia-smi clients.
+The revised check waits for such queries to exit and still requires
+zero open GPU and DRM handles before detaching. The CUDA check,
+all original settings and service health passed before proceeding.
+
+The sole physical VM was PID 592725. QMP was ready in 8.217 s.
+The previous q35, OVMF, 128 GiB aperture, std VGA, e1000 socketpair,
+private fw_cfg and separate root port were retained. Both NVIDIA
+functions were present. The virtio BAR4 started at 0x2802000000,
+outside the root port window ending at 0x2801ffffff.
+At 21.716 s serial reported `M0 ERROR 0000000000000100`.
+
+| GA102 resource | ECAM base | QMP length | Loader length |
+|---|---|---:|---:|
+| BAR0 | 0xc1000000 | 16 MiB | 16 MiB |
+| BAR1 | 0x2000000000 | 32 GiB | 32 GiB |
+| BAR3 | 0x2800000000 | 32 MiB | 0 |
+
+`discovery.inc:334-375` omits size only for an empty length entry.
+The missing BAR3 size therefore fails the 32 MiB check at
+`swarm/hardware.inc:47-48`. The value 0x100 printed by fail is the
+packed guest BDF still in RAX. It is not a GPU error code. QMP quit
+was recorded at 21.743 s. QEMU exited 0 without a signal and the
+launcher exited 1. There was no COM1 drain, GSP unload or S5.
+
+**Independent no-GPU diagnosis.** The emulated NVMe controller
+1b36:0010 on the same root port had two 64-bit memory BARs including
+a 32 MiB controller memory buffer. Its second length was also missing
+with the unchanged loader. In a separate diagnostic-only EFI, tracing
+all six GetBarAttributes indices for that NVMe device gave the following.
+
+| EFI index | Config slot base | Returned base | Returned length or status |
+|---:|---|---|---|
+| 0 | 0xc1000000 | 0xc1000000 | 0x4000 |
+| 1 | 0 (upper half) | 0x2000000000 | 0x02000000 |
+| 2 | 0x2000000000 | none | EFI_UNSUPPORTED |
+| 3-5 | 0 | none | EFI_UNSUPPORTED |
+
+This OVMF build enumerated that device's resources consecutively.
+`discovery.inc:434-463` skips empty config slots and expects the
+firmware index to equal the register slot. This explains the NVMe
+failure and is a likely cause of the GA102 result. The actual GPU's
+individual descriptor replies were not traced. A follow-up should
+query all six indices, match valid memory descriptors to unique ECAM
+bases on the same BDF, and reject missing, conflicting or ambiguous
+matches. Keep the existing size, alignment, type and bridge checks.
+No BAR sizing writes or fallback lengths were used.
+
+### Host recovery and remaining gates
+
+The launcher confirmed PCI COMMAND 0003 and no open group fd before
+rebind. Both overrides were cleared, the group ACL was removed and
+the original nvidia and snd_hda_intel bindings and persistence were
+restored without errors. The c5 method remained flr throughout. No
+explicit reset was issued and the kernel's internal reset was not
+traced. CUDA vectorAdd passed on GPU 3 by UUID with 50,000 elements.
+GPU 3 returned to 1 MiB. The preflight and final JSON snapshots match,
+including all four UUIDs, both PCI resource lists, 12 AER files and
+open clients. No new Xid, AER or IOMMU fault appeared. The audio
+detach warning recurred and HDMI inputs registered on return.
+
+GPU 0 was excluded. GPU 2 and GPU 1 each had zero assignments. No
+service stop or restart was needed. ruach-studio (PID 2498) and
+comfyui (PID 2481) stayed active/running. Both HTTP probes returned
+200 before and after the run on 3003/health and 8188/queue.
+Only c5 required M4.4 recovery. Cycles 2 and 3, M4.2 and M4.3 were
+skipped. There is no 128-ID comparison, throughput ratio, A4 sample,
+20-case score, live BAR0 temperature, tok/s, repair run, PNG or MP4.
+
+Rig archive `/mnt/nvme/projects/baremetal-swarm-ci/runs/20261215T011946Z-950eca95/`.
+Mac copy `/Users/superalesha/dev/projects/agents/no-projects/frontier-ai-systems-2026-12/round4_2026-12-14/swarm_m4_hardware/20261215T011946Z-950eca95/`.
+All 95 entries verified on both hosts. SHA256SUMS digest
+`a617307a161d16cada30ff2b38811f6ebc81c20e6d83aa54c3c0724bd0c024ad`.
+See timeline.log, gpu3-1.serial, gpu3-1.pci, gpu3-1.qmp,
+gpu3-1.journal, diag-nvme.serial, health-final.log and cleanup.log.
+The exact external host tooling is archived with the logs. Task
+processes, scratch media, private configuration, sockets, staged
+sources and lock were removed. No host network changes or pushes.
+
+## Previous retry | guest reset during PLE, 04:05-04:15 MSK
+
+This earlier run used hardware profile `f35aae9`, before the watchdog
+and disk changes. **M4.1 stopped on a guest reset during the PLE read.** The longer QMP
 handshake succeeded. The first GPU 3 cycle failed before FWSEC, GSP startup,
 M2, a Qwen4 answer, network READY or guest shutdown. The host recovered
 the card and its audio function. This leaves GPU 3 at **0/3 qualified**
@@ -88,7 +246,7 @@ did not release it. After verifying the PID, parent, working directory
 and unique ISO, only this QEMU was sent SIGKILL at 01:15:37 UTC. The
 launcher exited 1 on its missing drain / beacon assertion after rollback.
 No COM1 q, clean GSP unload or ACPI S5 occurred. Continuous QMP event
-monitoring is still needed for immediate detection of this failure.
+monitoring was added for the subsequent watchdog and virtio retry.
 
 * Before rebind the launcher confirmed PCI COMMAND 0003 (bus mastering
   off), no logged VFIO reset or DMA failure and no open group fd.
