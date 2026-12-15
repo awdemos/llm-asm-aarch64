@@ -402,6 +402,10 @@ sw_verify_observation:
     jne .confirm
     cmp qword [sw_values+V_BAR],0
     je .out
+%ifdef SWARM_CINEMA
+    cmp eax,0x0fb6e337
+    jne .out
+%endif
     call sw_live_verified
     mov eax,[sw_values+V_CRC]
 .confirm:

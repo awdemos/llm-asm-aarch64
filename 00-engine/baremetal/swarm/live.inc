@@ -92,7 +92,11 @@ sw_live_go:
     jne .out
     mov byte [sw_go],1
     call net_now_ms
+%ifdef SWARM_CINEMA
+    add rax,3200
+%else
     add rax,2500
+%endif
     mov [sw_due_ms],rax
     xor ebx,ebx
 .check:
@@ -129,6 +133,9 @@ sw_live_go:
     ret
 
 sw_live_step:
+%ifdef SWARM_CINEMA
+    call sc_step
+%endif
     cmp byte [sw_stop],0
     jne .out
     cmp byte [sw_id],2
@@ -147,9 +154,18 @@ sw_live_step:
 .owner:
     cmp byte [sw_talk],1
     jne .out
+%ifdef SWARM_CINEMA
+    call net_now_ms
+    cmp rax,[sc_answer]
+    jb .out
+%endif
     mov byte [sw_tok_tag],'R'
     lea rdi,[sw_prompt]
     put 'You are node 3. Answer this verification question in ONE short English sentence (under 155 ASCII characters). ',10
+%ifdef SWARM_CINEMA
+    put 'Describe only the hot swap, not math. Facts: changed active pointer from Bank A to Bank B in RAM. ',10
+    put 'Both banks intact. No reboot. No OS. Mention both banks and no reboot. Under 22 words. ASCII only.',10
+%else
     put 'Explain the live RAM bank swap and why throughput works now. No labels, formatting or newlines.',10
     put 'Bank A: '
     lea rsi,[slot_a+S_SRC]
@@ -157,6 +173,7 @@ sw_live_step:
     put 10,'Bank B: '
     lea rsi,[slot_b+S_SRC]
     call sw_string
+%endif
     put 10,'Question from node 2: '
     lea rsi,[sw_dialog]
     call sw_string
@@ -169,7 +186,11 @@ sw_live_step:
     call net_now_ms
     cmp qword [sw_due_ms],0
     jne .due
+%ifdef SWARM_CINEMA
+    add rax,4500
+%else
     add rax,1500
+%endif
     mov [sw_due_ms],rax
 .out:
     ret
@@ -179,7 +200,11 @@ sw_live_step:
     mov byte [sw_tok_tag],'Q'
     lea rdi,[sw_prompt]
     put 'As witness node 2 send one short English message to node 3. Confirm you verified gen 2 and its working graph. '
+%ifdef SWARM_CINEMA
+    put 'Ask what changed in RAM without an OS or reboot. Under 22 words, under 140 ASCII characters. '
+%else
     put 'Ask node 3 to explain in one sentence what changed in RAM without reboot or OS. Under 155 ASCII characters. '
+%endif
     put 'No labels, formatting or newlines. Verified CRC32 '
     mov eax,[sw_confirm]
     call sw_crc_text
@@ -205,6 +230,9 @@ sw_live_step:
     jb .loop
     add rax,100
     mov [sw_draw],rax
+%ifdef SWARM_CINEMA
+    call sc_render
+%endif
     call sw_live_tel
     jmp .loop
 .eos:
@@ -227,6 +255,11 @@ sw_live_step:
     lea rsi,[sw_output]
     lea rdi,[sw_dialog]
     rep movsb
+%ifdef SWARM_CINEMA
+    call sc_ended
+    cmp byte [sw_tok_tag],'P'
+    je sc_broadcast
+%endif
     mov byte [sw_talk],2
     cmp byte [sw_id],2
     jne .end

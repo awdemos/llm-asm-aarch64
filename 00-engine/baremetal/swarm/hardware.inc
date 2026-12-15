@@ -240,6 +240,9 @@ sw_measure:
 ; callback. Prompt bytes <=1400 leave ample room even with byte fallback.
 sw_begin:
     mov byte [sw_infer],1
+%ifdef SWARM_CINEMA
+    inc qword [sc_turns]
+%endif
     push rsi
     push rdi
     call llm_hal_reset
@@ -277,6 +280,10 @@ sw_begin:
 ; One synchronously fenced decode step. Feed raw bytes into a bounded
 ; response, and independently into a printable four-line GOP window.
 %include "swarm/live.inc"
+%ifdef SWARM_CINEMA
+%include "swarm/cinema_view.inc"
+%include "swarm/cinema.inc"
+%endif
 sw_decode:
     mov edi,[sw_token]
     call llm_hal_decode_piece
@@ -286,6 +293,11 @@ sw_decode:
     jne .append
     push rsi
     push rcx
+%ifdef SWARM_CINEMA
+    call sc_piece
+    mov rcx,[rsp]
+    mov rsi,[rsp+8]
+%endif
     call sw_live_piece
     pop rcx
     pop rsi
@@ -405,6 +417,9 @@ sw_hardware_run:
     test eax,eax
     jz sw_bad_baseline
 .smoke:
+%ifdef SWARM_CINEMA
+    call tui_probe_hw_info
+%endif
     call sw_story_begin
     mov byte [sw_tok_tag],'S'
 .more:
@@ -443,6 +458,9 @@ sw_hardware_run:
     call slot_ref
     cmp al,[hud_tps_hist+31]
     je sw_bad_fault_test
+%ifdef SWARM_CINEMA
+    jmp .ready
+%endif
     mov byte [sw_fault],1
     mov byte [sw_health],2
     mov word [sw_code],101
@@ -497,6 +515,10 @@ sw_hardware_run:
     jne .legacy
     cmp byte [sw_id],3
     jne .loop
+%ifdef SWARM_CINEMA
+    cmp byte [sc_phase],2
+    je .active
+%endif
     cmp byte [sw_go],0
     je .loop
     cmp byte [sw_talk],0
@@ -672,6 +694,9 @@ sw_shutdown:
 %include "swarm/prompt.inc"
 sw_generate:
     mov byte [sw_tok_tag],'D'
+%ifdef SWARM_CINEMA
+    call sc_render
+%endif
     call sw_prepare_prompt
     call net_now_ms
     add rax,30000
@@ -720,6 +745,11 @@ sw_generate:
 .done:
     mov byte [sw_infer],0
     lea rdi,[sw_log_buf]
+%ifdef SWARM_CINEMA
+    push rdi
+    sc_print CTAG_TEXT,10
+    pop rdi
+%endif
     put 'SW ANSWER '
     mov eax,[sw_doc_try]
     call sw_decimal

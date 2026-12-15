@@ -32,3 +32,25 @@ sw_due_ms: resq 1
 sw_dialog: resb 193
 sw_live_line: resb 1100
 sw_misses: resd 1
+%ifdef SWARM_CINEMA
+sc_notes: resd 1
+sc_chapter: resd 1
+sc_paint: resq 1
+reserve_align 64
+sc_surface: resd 1280*800
+sc_seen: resq 1
+sc_phase: resb 1
+sc_when: resq 1
+sc_compile: resq 1
+sc_answer: resq 1
+sc_prev: resq 1
+sc_plot: resb 32
+sc_sent: resb 1
+sc_ready: resb 1
+sc_turns: resq 1
+sc_phase_ui: resb 1
+sc_verified: resb 1
+sc_verified_pct: resd 1
+sc_palette: resq 1
+sc_prior: resb 193
+%endif

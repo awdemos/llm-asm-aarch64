@@ -509,6 +509,11 @@ sw_message:
 
 sw_message_next:
     mov qword [sw_inc],0
+%ifdef SWARM_CINEMA
+    call sc_next
+    test eax,eax
+    jnz .out
+%endif
     mov rax,[rbp+L_PENDING]
     mov [sw_reply],rax
     test rax,rax

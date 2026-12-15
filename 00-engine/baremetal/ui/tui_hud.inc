@@ -1613,7 +1613,11 @@ tui_hud_refresh_cards:
     mov esi,534
     mov edx,HUD_IN_W
     mov ecx,46
+%ifdef SWARM_CINEMA
+    lea r8,[sc_plot]
+%else
     lea r8,[hud_tps_hist]
+%endif
     mov r9d,32
     mov r10d,[os_theme+TH_TPS_BODY]
     mov r11d,[os_theme+TH_AMBER]
@@ -1802,6 +1806,10 @@ tui_hud_refresh_cards:
 
     mov edi,HUD_IN_X
     mov esi,734
+%ifdef SWARM_CINEMA
+    call sc_network
+    jmp .done
+%endif
     lea rdx,[k_hud_net_lbl]
     mov ecx,[os_theme+TH_MUTED]
     mov r8d,[os_theme+TH_BG_PANEL]

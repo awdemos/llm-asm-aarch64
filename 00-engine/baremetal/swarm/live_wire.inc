@@ -18,6 +18,16 @@ sw_live_tx:
 .log:
     lea rdi,[sw_live_line]
     put 'SW TX '
+%ifdef SWARM_CINEMA
+    cmp dword [rbp+L_ROUTE],PATCH_POST
+    jne .notpatch
+    mov byte [sc_sent],5
+.notpatch:
+    cmp eax,3
+    jne .not_sos
+    mov byte [sc_sent],3
+.not_sos:
+%endif
     lea rdx,[sw_kinds]
     call sw_cell_text
     put ' '
@@ -28,6 +38,9 @@ sw_live_tx:
     ret
 
 sw_live_rx:
+%ifdef SWARM_CINEMA
+    call sc_rx
+%endif
     cmp dword [sw_kind],3
     jne .ask
     mov byte [sw_sos],1
@@ -63,6 +76,10 @@ sw_live_rx:
     jmp sw_live_finish
 
 sw_live_verified:
+%ifdef SWARM_CINEMA
+    mov eax,[sw_values+V_BAR]
+    mov [sc_verified_pct],eax
+%endif
     lea rdi,[sw_live_line]
     put 'SW VERIFIED '
     number [sw_values+V_GEN]

@@ -26,11 +26,23 @@ swarm_job_step:
     cmp byte [sw_staged],3
     je sw_postcheck
     cmp byte [sw_staged],2
+%ifdef SWARM_CINEMA
+    jne .unready
+    cmp rax,[sc_compile]
+    jae sw_run_slot
+    ret
+.unready:
+%else
     je sw_run_slot
+%endif
     cmp byte [sw_staged],1
     jne .out
     ; Separate staging from compile. Draw the transition on the outer
     ; turn so no renderer runs inside the compiler or interpreter.
+%ifdef SWARM_CINEMA
+    add rax,2600
+    mov [sc_compile],rax
+%endif
     mov byte [sw_staged],2
     mov byte [sw_dirty],1
 .out:
@@ -56,7 +68,11 @@ sw_local_input:
     cmp byte [sw_cfg+7],4
     jne .normal
     cmp al,'g'
+%ifdef SWARM_CINEMA
+    je sc_go
+%else
     je sw_live_go
+%endif
     cmp al,'f'
     jne .out
     mov byte [sw_quiet],1
@@ -104,6 +120,11 @@ sw_doctor:
     inc dword [sw_doc_try]
 %ifdef SWARM_HW
     call sw_generate
+%ifdef SWARM_CINEMA
+    call net_now_ms
+    add rax,4500
+    mov [sw_doc_due],rax
+%endif
 %else
     lea rdi,[sw_doc_expr]
 %ifdef SWARM_CI

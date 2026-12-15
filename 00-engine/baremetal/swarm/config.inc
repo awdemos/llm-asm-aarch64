@@ -64,6 +64,9 @@ sw_static:
     jne .fail
 %ifdef SWARM_HW
     cmp byte [sw_cfg+7],4
+%ifdef SWARM_CINEMA
+    jne .fail
+%endif
 %else
     cmp byte [sw_cfg+7],3
 %endif

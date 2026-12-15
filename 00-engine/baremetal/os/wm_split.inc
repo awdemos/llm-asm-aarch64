@@ -491,6 +491,10 @@ wm_draw_topbar:
     mov r8d,[os_theme+TH_PILL_BG]
     mov r9d,[os_theme+TH_BORDER]
     call fb_box
+%ifdef SWARM_CINEMA
+    call sc_badge
+    jmp .strip
+%endif
     mov rdx,[llm_info_cur+LLM_INFO_NAME_PTR]
     test rdx,rdx
     jnz .have_mod
@@ -503,6 +507,9 @@ wm_draw_topbar:
     mov r9d,340
     call fb_text1x_clip
 
+%ifdef SWARM_CINEMA
+.strip:
+%endif
     ; 3. Compact Always-Visible Hardware Strip (x=354..666)
     ; Line 1 (y=11): "GPU 47C P0 | 23/24G | 215.4 t/s"
     lea rdi,[wm_str_buf]

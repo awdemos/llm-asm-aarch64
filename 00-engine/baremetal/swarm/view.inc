@@ -137,6 +137,9 @@ sw_ui_update:
     ret
 
 sim_render:
+%ifdef SWARM_CINEMA
+    jmp sc_render
+%endif
     push rbx
     push rbp
     push r12
