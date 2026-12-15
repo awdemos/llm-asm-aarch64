@@ -1,7 +1,9 @@
 ; SPDX-License-Identifier: MIT
 ; SIM-only read-only QEMU fw_cfg file, private tmpfs on the host.
 ; Exactly SWC1, id, participant mask (bit id-1), demo_fault, reserved,
-; run[16], beacon key[32]. No HTTP keys until M2.
+; SWC2 adds keys indexed by peer ID (all-zero for self/absent).
+; byte 7: 0 discovery, 1 polling, 2 chat CI, 3 armed demo (owner only).
+; byte 152 selects a CI scenario, never used as an authorization.
 sw_name: db 'opt/swarm',0
 sw_config:
     mov dx,0x510
@@ -30,7 +32,7 @@ sw_config:
     jne .entry
     test r8d,r8d
     jnz .fail
-    cmp dword [sw_dirent],56 << 24
+    cmp dword [sw_dirent],153 << 24
     jne .fail
     mov r8w,[sw_dirent+4]
     jmp .entry
@@ -43,7 +45,7 @@ sw_config:
     out dx,ax
     inc dx
     lea rdi,[sw_cfg]
-    mov ecx,56
+    mov ecx,153
     rep insb
 .fail:
     ret
@@ -58,9 +60,17 @@ sw_address:
 sw_static:
     cmp dword [net_pci_id],0x100e8086
     jne .fail
-    cmp dword [sw_cfg],'SWC1'
+    cmp dword [sw_cfg],'SWC2'
     jne .fail
-    cmp word [sw_cfg+6],1
+    cmp byte [sw_cfg+7],3
+    ja .fail
+%ifndef SWARM_CI
+    cmp byte [sw_cfg+7],2
+    je .fail
+    cmp byte [sw_case],0
+    jne .fail
+%endif
+    cmp byte [sw_cfg+6],1
     ja .fail
     movzx eax,byte [sw_cfg+4]
     lea ecx,[rax-1]
@@ -82,6 +92,34 @@ sw_static:
     bt edx,ecx
     jnc .fail
     mov [sw_mask],dl
+    cmp byte [sw_cfg+7],3
+    jne .keys
+    cmp al,3
+    jne .fail
+.keys:
+    lea rdi,[sw_keys]
+    xor ecx,ecx
+.key:
+    mov r8,[rdi]
+    or r8,[rdi+8]
+    or r8,[rdi+16]
+    or r8,[rdi+24]
+    bt edx,ecx
+    jnc .absent
+    lea r9d,[rcx+1]
+    cmp eax,r9d
+    je .absent
+    test r8,r8
+    jz .fail
+    jmp .advance
+.absent:
+    test r8,r8
+    jnz .fail
+.advance:
+    add rdi,32
+    inc ecx
+    cmp ecx,3
+    jb .key
     call sw_address
     mov [sw_ip],eax
     mov rax,[sw_run]

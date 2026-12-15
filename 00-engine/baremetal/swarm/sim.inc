@@ -94,6 +94,11 @@ sim_ready: db 'SW READY 8086:100E ',0
 sim_fail: db 'SW OFFLINE',13,10,0
 sim_stat: db 'SW STAT',0
 swarm_main:
+    lea rdi,[stack_top-65536]
+    mov eax,0xa75bc31d
+    mov ecx,16384
+    rep stosd
+    mov byte [sw_health],1
     say sim_ebs
     mov byte [draw_enabled],0
     call net_stack_init
@@ -116,6 +121,12 @@ swarm_main:
     cmp rax,rbx
     je .ready
     mov byte [sw_fault],1
+    mov byte [sw_health],2
+    mov word [sw_code],101
+    call sw_new_sample
+    call sw_baseline
+    test eax,eax
+    jz .fail
 .ready:
     mov dword [os_theme+TH_GRID],0x253649
     mov dword [os_theme+TH_DIM],0x9caabb
@@ -147,8 +158,7 @@ swarm_main:
     cmp qword [active_bank],0
     je .render
     ; Synthetic sample only. No weights, no hardware telemetry.
-    mov edi,1250
-    call tui_push_tps_sample
+    call sw_new_sample
 .render:
     call sim_render
     call net_now_ms
@@ -185,6 +195,20 @@ swarm_main:
 .fail:
     say sim_fail
     jmp halt
+
+sw_new_sample:
+    mov edi,1250
+    call tui_push_tps_sample
+    test rax,rax
+    js .out
+    inc qword [sw_sample]
+    mov rax,[active_bank]
+    mov eax,[rax+S_GEN]
+    mov [sw_sample_gen],eax
+    call net_now_ms
+    mov [sw_sample_ms],rax
+.out:
+    ret
 
 ; End-to-end sequence in local experimental Ethernet frames, CI only.
 %ifdef SWARM_CI
@@ -262,6 +286,7 @@ swarm_io_step:
     lea rbx,[sw_hist]
     inc qword [rbx+rdx*8]
 .age:
+    mov byte [sw_live],0
     call net_now_ms
     lea rbx,[peer_table]
     mov ecx,3
@@ -273,9 +298,12 @@ swarm_io_step:
     mov rdx,rax
     sub rdx,[rbx+32]
     cmp rdx,3000
-    jb .next
+    jb .fresh
+    cmp byte [rbx+1],LIVE
+    je .stale
     cmp byte [rbx+1],SEEN
     jne .offline
+.stale:
     mov byte [rbx+1],STALE
     mov [sw_stale_age],rdx
 .offline:
@@ -285,15 +313,29 @@ swarm_io_step:
     je .next
     mov byte [rbx+1],OFFLINE
     mov [sw_offline_age],rdx
+    jmp .next
+.fresh:
+    cmp byte [rbx+1],LIVE
+    jne .next
+    mov rdx,rax
+    sub rdx,[rbx+40]
+    cmp rdx,6000
+    jb .live
+    mov byte [rbx+1],SEEN
+    jmp .next
+.live:
+    inc byte [sw_live]
 .next:
     add rbx,128
-    loop .peer
+    dec ecx
+    jnz .peer
     cmp byte [net_up],0
     je .done
     cmp rax,[sw_next]
     jb .done
     call sw_beacon
 .done:
+    call sw_rpc_step
     pop rbx
     mov byte [sw_io_busy],0
 .out:
@@ -308,6 +350,12 @@ swarm_io_step:
 sw_stats:
     push rbx
     push r12
+    lea rdi,[stack_top-65536]
+    mov eax,0xa75bc31d
+    mov ecx,16384
+    repe scasd
+    lea rax,[rcx*4+4]
+    mov [sw_stack],rax
     say sim_stat
     sw_number [sw_last]
     sw_number [sw_dd]
@@ -328,6 +376,11 @@ sw_stats:
     sw_number [sw_rendered]
     sw_number [sw_stale_age]
     sw_number [sw_offline_age]
+    sw_number [sw_stack]
+    sw_number [sw_records]
+    mov eax,[sw_tcb_count]
+    mov r12,rax
+    sw_number r12
     lea rbx,[sw_hist]
     xor eax,eax
     mov ecx,102

@@ -665,3 +665,4 @@ build/libswarm.so: tests/native_swarm.asm $(NET_DEPS) $(wildcard swarm/*.inc loa
 
 test-swarm: build/libswarm.so
 	python3 tests/test_swarm.py
+	python3 tests/test_swarm_http.py

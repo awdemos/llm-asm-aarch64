@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: MIT
+"""Native test vectors for the private SWM1 listener. No external sockets."""
+import ctypes as c
+import hashlib
+import hmac
+import json
+import struct
+from swarm_ci import checksum, ip, mac
+
+if not __debug__:
+    raise SystemExit('assertions required')
+lib=c.CDLL('build/libswarm.so')
+lib.test_net_init()
+peer=(c.c_ubyte*384).in_dll(lib,'peer_table')
+wire=(c.c_char*1536).in_dll(lib,'sw_wire')
+records=c.c_uint64.in_dll(lib,'sw_records')
+key=bytes(range(32))
+run=bytes(range(16))
+(c.c_ubyte*32).in_dll(lib,'sw_keys')[:]=key
+(c.c_ubyte*16).in_dll(lib,'sw_run')[:]=run
+c.c_uint64.in_dll(lib,'sw_boot').value=30
+struct.pack_into('<BB2x4s8xQ',peer,0,1,5,ip(1),10)
+seq=0
+
+
+def request(path=b'/swarm/status', body=b'', pad=0, counter=None, boot=10):
+    global seq
+    if counter is None:
+        seq+=1
+        counter=seq
+    x=f'1/3/{boot:016x}/{30:016x}/{counter:016x}'.encode()
+    msg=(b'SWM1-Q'+run+struct.pack('!BBQQQBB',1,3,boot,30,counter,1+bool(body),len(path))+
+         path+ip(3)+struct.pack('!HH',8080,len(body))+body)
+    tag=hmac.digest(key,msg,'sha256')[:16].hex().encode()
+    first=(b'POST ' if body else b'GET ')+path+b' HTTP/1.1\r\nHost: 10.77.0.13:8080\r\nConnection: close'
+    rest=b'\r\n'
+    if body:
+        rest+=b'Content-Type: application/json\r\nContent-Length: %d\r\n'%len(body)
+    rest+=b'X-Swarm: '+x+b'\r\nAuthorization: Bearer '+tag+b'\r\n\r\n'
+    return first+b' '*(pad-len(first)-len(rest))+rest+body
+
+
+def dispatch(buf,code):
+    n=lib.test_http(buf,len(buf))
+    out=wire.raw[:n]
+    assert 0<n<=1280 and int(out.split()[1])==code,(n,out[:24],code)
+    assert b'access-control' not in out.lower()
+    return out
+
+
+def msg(i):
+    return json.dumps(dict(v=1,**{'from':1},to=3,id=i,reply_to=0,incident=0,kind='ask',
+                           hops=1,text_hex='50494e47'),separators=(',',':')).encode()
+
+
+assert lib.slot_seed()
+q=request(pad=512)
+assert len(q)==512
+for i in range(len(q)):
+    assert lib.test_http(q,i)==0
+answer=dispatch(q,200)
+assert dispatch(q,200)==answer
+assert json.loads(answer.split(b'\r\n\r\n')[1])['crc32']=='c88fa686'
+dispatch(request(b'/swarm/msg',msg(1),counter=1),401)
+dispatch(request(counter=0),401)
+dispatch(request(boot=11),401)
+dispatch(request(pad=513),413)
+full=request(b'/swarm/msg',b'0'*768,512)
+assert len(full)==1280
+dispatch(full,422)
+dispatch(full+b'0',413)
+dispatch(request(b'/swarm/msg',b'0'*769),413)
+q=request(b'/swarm/msg',msg(1))
+for a,b,code in [
+        (b'0.13:',b'0.12:',400),(b'POST',b'PUT',400),(b'/msg ',b'/msg? ',400),
+        (b'application/json',b'text/plain',415),
+        (b'Host:',b'Host: bad\r\nHost:',400),
+        (b'X-Swarm:',b'X-Swarm: x\r\nX-Swarm:',400),
+        (b'Content-Length:',b'Content-Length: 1\r\nContent-Length:',400),
+        (b'Content-Length:',b'Transfer-Encoding: chunked\r\nContent-Length:',400),
+        (b'Connection:',b'Expect: 100-continue\r\nConnection:',400),
+        (b'Content-Length: ',b'Content-Length: 0',400),
+        (b'50494e47',b'50494e48',401)]:
+    try:
+        dispatch(q.replace(a,b),code)
+    except AssertionError as error:
+        raise AssertionError(a) from error
+dispatch(q+b'x',400)
+dispatch(q.split(b'Bearer ')[0]+b'Bearer '+b'a'*32+b'\r\n\r\n'+msg(1),401)
+assert not records.value
+receipt=dispatch(q,202)
+assert receipt==dispatch(q,202)==dispatch(q,202)
+dispatch(request(b'/swarm/msg',msg(1)),202)
+dispatch(request(b'/swarm/msg',msg(2)),429)
+dispatch(q,401)
+for text in (b'00',b'ff',b'0',b'c080',b'eda080',b'61'*193):
+    dispatch(request(b'/swarm/msg',msg(2).replace(b'50494e47',text)),422)
+for body in (msg(2).replace(b'ask',b'reply'),msg(2).replace(b'"id":2',b'"id":2,"id":3'),
+             msg(2).replace(b'"id":2',b'"id":18446744073709551616')):
+    dispatch(request(b'/swarm/msg',body),422)
+assert records.value==1
+peer[1]=1
+dispatch(request(b'/swarm/msg',msg(3)),409)
+peer[1]=5
+dispatch(request(b'/swarm/fault'),404)
+assert not c.c_uint32.in_dll(lib,'sw_attempt').value
+arm=c.c_uint8.in_dll(lib,'sw_arm')
+arm.value=1
+report=json.loads(dispatch(request(b'/swarm/fault'),200).split(b'\r\n\r\n')[1])
+patch=json.dumps(dict(v=1,incident=1,slot='tps_bar',base_gen=1,base_crc=report['base_crc'],
+                      base_sha=report['base_sha'],attempt=1,expr='x / 25',reject=None),separators=(',',':')).encode()
+expiry=c.c_uint64.in_dll(lib,'sw_expiry')
+expiry.value=1
+dispatch(request(b'/swarm/patch',patch),403)
+expiry.value=2**63
+dispatch(request(b'/swarm/patch',patch.replace(b'c88fa686',b'00000000')),409)
+dispatch(request(b'/swarm/patch',patch.replace(b'"attempt":1',b'"attempt":2')),409)
+assert not c.c_uint32.in_dll(lib,'sw_attempt').value
+dispatch(request(b'/swarm/patch',patch),202)
+dispatch(request(b'/swarm/patch',patch),202)
+assert c.c_uint32.in_dll(lib,'sw_attempt').value==1 and c.c_uint8.in_dll(lib,'sw_staged').value
+print('SWM1 framing, authentication, replay and chat PASS')
+
+# Drive virtual Ethernet in memory, including reuse of the same 4-tuple.
+rx=(c.c_ubyte*2048).in_dll(lib,'net_tx_frame_buf')
+size=c.c_uint32.in_dll(lib,'captured_len')
+tcb=(c.c_ubyte*(32*64)).in_dll(lib,'net_tcp_conns')
+c.c_uint64.in_dll(lib,'net_tsc_per_ms').value=1<<44
+base=c.c_uint64.in_dll(lib,'net_tsc_base')
+base.value=0
+struct.pack_into('<Q',peer,80,1<<60)
+peer[1]=1  # isolate TCP server from prior chat work
+
+
+def frame(s,a,flags,body=b'',wnd=2048,src=1):
+    tcp=struct.pack('!HHIIBBHHH',50001,8080,s,a,80,flags,wnd,0,0)+body
+    addr=ip(src)+ip(3)
+    cs=checksum(addr+struct.pack('!HH',6,len(tcp))+tcp+bytes(len(tcp)%2))
+    tcp=tcp[:16]+struct.pack('!H',cs)+tcp[18:]
+    head=struct.pack('!BBHHHBBH',69,0,len(tcp)+20,1,0x4000,64,6,0)+addr
+    raw=mac(3)+mac(1)+b'\x08\0'+head[:10]+struct.pack('!H',checksum(head))+addr+tcp
+    raw=raw.ljust(60,b'\0')
+    lib.test_tcp_rx(raw,len(raw))
+    return bytes(rx[:size.value])
+
+
+def connect():
+    syn=frame(100,0,2)
+    assert syn[47]==18
+    return struct.unpack_from('!I',syn,38)[0]+1
+
+
+assert not frame(100,0,2,src=2)
+for stride in (1,13,500):
+    q=request()
+    ack=connect()
+    for i in range(0,len(q),stride):
+        frame(101+i,ack,24,q[i:i+stride],0)
+        lib.test_tick()
+        assert not size.value
+    frame(101+len(q),ack,16)
+    lib.test_tick()
+    assert bytes(rx[54:66])==b'HTTP/1.1 200'
+    frame(101+len(q),ack,4)
+    assert not tcb[0]
+ack=connect()
+frame(101,ack,17,b'GET /')
+lib.test_tick()
+assert not tcb[0]
+ack=connect()
+frame(101,ack,16,b'GET /')
+lib.test_tick()
+assert tcb[0]==2
+# Deterministic logical clock for tick (no wall-time delay).
+lib.test_idle()
+assert not any(tcb[::64])
+print('TCP split, ACK+body, zero window, FIN, RST, reuse, idle tick PASS')

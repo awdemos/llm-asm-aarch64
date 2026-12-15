@@ -189,9 +189,32 @@ net_ipv4_rx:
     sub edx,r14d                        ; payload len
 
 %ifdef SWARM_SIM
-    ; Discovery only. Do not accept TCP/HTTP or ICMP during M1.
     cmp ecx,IP_PROTO_UDP
     je .do_udp
+    cmp ecx,IP_PROTO_TCP
+    jne .done
+    cmp byte [sw_cfg+7],0
+    je .done
+    cmp ebx,[net_ip]
+    jne .done
+    movzx eax,byte [r12+11]
+    dec eax
+    cmp eax,2
+    ja .done
+    shl eax,4
+    lea rcx,[net_arp_table]
+    add rcx,rax
+    cmp edi,[rcx]
+    jne .done
+    cmp edi,[net_ip]
+    je .done
+    cmp dword [r12+6],0x00575302
+    jne .done
+    cmp byte [r12+10],0
+    jne .done
+    cmp dword [r12],0x00575302
+    jne .done
+    call net_tcp_rx
     jmp .done
 %endif
     cmp ecx,IP_PROTO_ICMP
@@ -273,7 +296,11 @@ net_ipv4_send:
     jz .fail_pop
 .resolve:
     mov rsi,rsp
+%ifdef SWARM_SIM
+    call net_arp_lookup
+%else
     call net_arp_resolve
+%endif
     test eax,eax
     jz .fail_pop
 

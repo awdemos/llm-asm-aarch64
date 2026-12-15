@@ -223,6 +223,8 @@ sw_udp:
     mov [r13+24],r14
     mov al,[rbx+6]
     mov [r13],al
+    cmp byte [r13+1],5               ; LIVE only by signed HTTP
+    je .timestamp
     mov byte [r13+1],SEEN
     mov al,[rbx+7]
     mov [r13+2],al
@@ -243,6 +245,7 @@ sw_udp:
     mov ax,[rbx+54]
     rol ax,8
     mov [r13+74],ax
+.timestamp:
     call net_now_ms
     mov [r13+32],rax
     dec qword [sw_reject]

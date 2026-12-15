@@ -17,7 +17,7 @@ from time import monotonic as now
 OVMF = Path('/usr/share/OVMF')
 BC = bytes([255])*6
 FIELDS = ('ms dd frames bad overflow busy residual rechecks peak max_gap probes last missing '
-          'accepted rejected skipped rendered stale_age offline_age p99').split()
+          'accepted rejected skipped rendered stale_age offline_age stack records tcbs p99').split()
 for node in range(1,4):
     FIELDS.extend([f's{node}', f't{node}', f'q{node}'])
 
@@ -76,6 +76,10 @@ class Lab:
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir='/dev/shm')))
         self.run = os.urandom(16)
         self.key = os.urandom(32)
+        self.keys = {(a,b):os.urandom(32) for a in order for b in order if a<b}
+        self.mode = self.case = 0
+        self.qmp = {}
+        self.cpu = 'host'
         self.ready, self.stat, self.nic, self.buf, self.seq, self.boot = {}, {}, {}, {}, {}, {}
         self.start = now()
         self.post = set()
@@ -95,14 +99,18 @@ class Lab:
         folder = self.root/str(n)
         folder.mkdir()
         cfg = folder/'cfg'
-        cfg.write_bytes(b'SWC1'+bytes([n,sum(1<<(k-1) for k in self.ids),int(n==3),0])
-                        +self.run+self.key)
+        keys = b''.join(self.keys.get(tuple(sorted((n,p))), bytes(32)) for p in range(1,4))
+        mode = 1 if self.mode == 3 and n != 3 else self.mode
+        cfg.write_bytes(b'SWC2'+bytes([n,sum(1<<(k-1) for k in self.ids),int(n==3),mode])
+                        +self.run+self.key+keys+bytes([self.case]))
+        self.qmp[n] = folder/'control'
         vars_fd = shutil.copyfile(OVMF/'OVMF_VARS_4M.fd',folder/'vars.fd')
         host,guest = socket.socketpair()
         self.nic[n] = self.stack.enter_context(host)
         with guest:
             proc = sp.Popen([
-                'qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host',
+                'qemu-system-x86_64','-machine','q35,accel=kvm','-cpu',self.cpu,
+                '-qmp',f'unix:{self.qmp[n]},server=on,wait=off',
                 '-smp','1','-m','4096','-nodefaults','-display','none','-device','VGA',
                 '-monitor','none','-serial','stdio','-no-reboot',
                 '-drive',f'if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd',

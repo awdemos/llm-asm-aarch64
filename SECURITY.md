@@ -25,4 +25,6 @@ The Intel NIC serves plaintext HTTP on TCP port `8080`. Use an isolated, trusted
 
 Remote inference starts with tools disabled. At the local console, `/httptools on` allows remote requests to use the current `/tools` setting. Requests with a custom system message always run with tools disabled. Use `/httptools off` to withdraw permission. `/reset` also clears the remote permission. Enabling it grants every token holder access to the same model-driven tools, including changes to RAM applications and the editable web preview.
 
+The separate CPU-only SWARM_SIM listener accepts only canonical SWM1 HTTP on an isolated virtual LAN. It disables ordinary services, CORS and tools. Pairwise HMAC authenticates plaintext requests and responses. The shared discovery key grants no HTTP authority. Use fresh run and pair secrets at every boot, private read-only configuration and no external forwarding. A boot change requires a new session. Only an explicitly armed owner can accept a diagnostic expression for the local interpreted display slot.
+
 These controls apply to the bare-metal listener. The separate Linux executables and other phases have their own runtime boundaries.

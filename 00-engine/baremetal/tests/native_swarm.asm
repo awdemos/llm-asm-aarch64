@@ -56,10 +56,9 @@ section .text
 net_init:
 net_rx_poll:
 net_link_status:
-net_tcp_init:
-net_tcp_rx:
-net_tcp_tick:
-net_tcp_dispatch_http:
+%include "net/tcp.inc"
+%include "swarm/rpc.inc"
+http_try_handle:
 puts:
 nl:
 print_dec:
@@ -103,7 +102,56 @@ test_sw_rx:
     mov [net_rx_cur_len],esi
     jmp net_rx_dispatch
 
+global sw_arm, sw_expiry, sw_staged, sw_route, slot_a
+global test_http, sw_wire, sw_records, sw_keys, sw_boot, sw_run, sw_id
+global sw_health, sw_cfg, sw_case, sw_attempt, sw_code, sw_live
+global test_idle, test_net_init, test_tcp_rx, captured_len, net_tcp_conns, test_tick
+global sw_lanes, net_tsc_base, net_tsc_per_ms
+test_net_init:
+    mov byte [sw_id],3
+    mov byte [sw_cfg+7],1
+    mov byte [sw_health],2
+    mov byte [net_up],1
+    mov dword [net_ip],0x0d004d0a
+    mov dword [net_mac],0x00575302
+    mov word [net_mac+4],0x0300
+    mov dword [net_mask],0xffffff
+    mov dword [net_arp_table],0x0b004d0a
+    mov dword [net_arp_table+4],0x00575302
+    mov dword [net_arp_table+8],0x10100
+    jmp net_tcp_init
+test_tcp_rx:
+    mov dword [captured_len],0
+    mov [net_rx_cur_len],esi
+    jmp net_rx_dispatch
+test_idle:
+    call net_now_ms
+    sub eax,30000
+    mov [net_tcp_conns+TCB_LAST_MS],eax
+test_tick:
+    push rbx
+    mov dword [captured_len],0
+    call sw_rpc_step
+    pop rbx
+    ret
+test_http:
+    push rbx
+    push rbp
+    push r13
+    push r15
+    xor eax,eax
+    call sw_lane
+    mov r13,rdx
+    call net_now_ms
+    mov r13,rax
+    call sw_dispatch
+    pop r15
+    pop r13
+    pop rbp
+    pop rbx
+    ret
 section .bss
+hud_tps_hist: resb 32
 captured_len: resd 1
 timer_port: resw 1
 %include "net/net_state.inc"
