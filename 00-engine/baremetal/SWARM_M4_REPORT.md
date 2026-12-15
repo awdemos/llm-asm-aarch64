@@ -4,13 +4,123 @@
 base `209adc2`, initial hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
 No push or PR. The input SWARM_RFC.md remains untracked.
 
+## Follow-up | Three live terminals, 15 December 2026, 07:50 MSK
+
+**One authorized hardware rehearsal passed, exit 0.** The original
+M4 series below still lacks three clean runs. This follow-up used a new
+hardware profile from `934390e` and one simultaneous assignment of the
+three physical cards. No repeat of the nine individual qualifications.
+The [capture runbook](tests/live3term/README.md) lists the exact SSH
+commands, the control files and the host recovery conditions.
+
+### Host and build
+
+In preparation run `20261215T043546Z-eb9b40c9`, both services were
+stopped after checking the idle queue, sockets and GPU clients. No
+/dev/snd clients or references to snd_hda_intel remained. With specific
+approval, reloading that module restored all four HDMI functions,
+including 41:00.1. This also affected 01:00.1. No graphics function on
+01 was reassigned. Both health endpoints returned HTTP 200. The 48
+audio-window AER files matched. The launcher never reloads the module.
+
+The regression passed Tiny C, HTTP, verify, networking, bmload, fuzz
+replay, test-swarm and test-swarm-hw. Short CPU_SIM KVM tests passed
+discovery, 4,800/4,800 stress frames, two RPC rounds, repair and rollback.
+All four ordinary EFI SHA-256 values matched the M0/M1 reference.
+
+| Image | SHA-256 |
+|---|---|
+| Ordinary | `7fed3f8ffdcadb82c9900451e17f0e93f6e40dee3b233dce9c2ed29a1d298433` |
+| Qwen35 | `0f52663533954a277b6da79cfd877ebcbb2a59e0fd54df410171afe8b4b9d08b` |
+| bmnet | `d03290cff7afdb80aea375e30bab660371d0473b956115fdfd180bbd173b365d` |
+| bmload | `51fa7e40b204e904ef09356765a0876eec95645556fa566a06b71f39963bafc0` |
+| SWARM_QWEN35.EFI | `ca0cd31a31c555914520456669c1767e3d73d1e89b08321f89e418ebe1571bf3` |
+
+The packed GSP, 20,516,282,464-byte GGUF and 11,520,258,240-byte
+PLE matched the previous input hashes. The [manifest](tests/live3term/media.json)
+pins the ISO and ESP prefix retained for recording. A no-GPU virtio
+boot loaded both shards and stopped at the expected missing GA102.
+The hardware launch used Qwen4-35B-A3B UD-IQ4_XS, greedy decode,
+CPU_SIM off and model_ready true on all nodes.
+
+### Live exchange
+
+Run `20261215T045012Z-1fca975c` started with `--auto-go`. Three
+live socket consumers wrote ANSI output at 92 by 46. The host verified
+42 signed status responses, one fault report, one patch and four messages
+(SOS, result, ask, reply). The question and answer each matched the
+sender's decoded COM1 bytes, the signed payload and the recipient's
+authenticated RX event. Neither a new macOS recording nor a 60 fps
+visual check was part of this rehearsal. Afterward the pane was adjusted
+to wrap whole words and scroll whole rows. Its renderer was checked
+against these UART records, with 78, 40 and 769 post-trigger tokens
+respectively. The VM image and launcher were unchanged.
+
+| Seconds after COM1 g | Observation from host monotonic logs |
+|---:|---|
+| 0.005 | Owner counted 2,475 failures over 2,501 inputs in Bank A. |
+| 2.539 / 2.560 | Owner transmitted SOS with source and five vectors. Doctor accepted it. |
+| 2.823 to 3.418 | Doctor streamed 78 diagnosis tokens. First answer ended in `PATCH: x * 100 / 2500`. |
+| 3.454 / 3.456 | Signed patch sent and received. |
+| 3.465 to 3.469 | Bank B compiled. Forward and reverse each passed 2,501/2,501. One swap from c88fa686 to 0fb6e337. |
+| 3.480 | Fresh sample 484 at 141.0 tok/s raised the bar from 0% to 56%. No rollback. |
+| 3.500 | Witness verified generation 2, sample generation, CRC change and 56% against the signed status. |
+| 5.086 to 5.373 | Witness generated a 40-token question. Owner accepted it at 5.404. |
+| 5.514 to 5.806 | Owner generated a 40-token answer to that question. |
+| 5.836 / 5.842 | First byte of the Witness RX reply record / complete record verified. |
+| 9.843 | Four-second final hold complete. The runner marked DONE and quiesced the network. |
+
+The incident finished faster than the nominal 12-18 second video. A
+three-second live view before the trigger gives about 12.8 seconds
+including the hold. No token throttling. The Owner's generated phrase
+"throughput rises" describes the displayed meter. The repair changes
+the percentage calculation. It provides no evidence of a speedup.
+
+### Receive accounting and recovery
+
+The earlier residual meant the bounded RX pass still had work at its
+deadline. The cause of that scheduling delay was not isolated. The live
+path removes concurrent QMP frame capture, holds early deliveries until
+all three RX rings are up, and limits each direction to a burst of four
+at 100 frames/s. The 4 ms / 128-descriptor bounds and residual counter
+remain in force. After quiescing, every switch delivery matched both
+the DD count and RX frame count. All nodes reported zero residual,
+RXO, bad, busy, skipped and missing events. No loss in 576 deliveries.
+The highest of 42 status latencies was 498.497 ms, close to the
+500 ms p99 limit. This is one successful measurement.
+
+| Node | BAR0 C | Active decode tok/s | Sent to node / DD / RX | Drain p99 / max ms |
+|---|---:|---:|---:|---:|
+| Doctor, 81 | 49-59 | 133.8-155.5 | 186 / 186 / 186 | 1 / 12 |
+| Witness, 41 | 44-53 | 140.2-155.5 | 178 / 178 / 178 | 1 / 7 |
+| Owner, c5 | 50-64 | 127.1-162.5 | 212 / 212 / 212 | 1 / 11 |
+
+SW TEL reported 22,398/24,576 MiB per card. PGRAPH sampling ranged
+from 0 to 100%. Decode rates use the last 32 decode-step intervals.
+Every guest logged fences, unload, BME off and ACPI S5. All three
+exited 0 with guest-shutdown. Recovery in c5, 81, 41 order preserved
+the original minors. All four original BDF/UUID pairs, nvidia,
+persistence and snd_hda_intel were present. All three returned GPUs
+passed CUDA vectorAdd. No new Xid or AER, all 36 assignment-window AER
+files unchanged. Both units active/running with HTTP 200 on 3003/health
+and 8188/queue. No VFIO group descriptors, QEMU or stage sockets left.
+
+The Mac archive is under
+`/Users/superalesha/dev/projects/agents/no-projects/frontier-ai-systems-2026-12/round4_2026-12-14/swarm_m4_hardware/live3term/`.
+The hardware run directory holds `transcript.txt`, complete serial
+streams and byte clocks, the three ANSI captures, PCI/QMP logs, journals,
+`events.jsonl`, host snapshots and verified checksums. The preparation
+directory holds the launcher log, audio check, builds and regressions.
+
+## Original M4 qualification series
+
 **M4 NO-GO.** Nine of nine single-card qualifications passed. The
 two-node repair passed. One real three-node repair reached HEALED and
 independent VERIFIED, but the Owner recorded one RX residual.
 **0/3 clean three-node runs.** All GPUs returned to nvidia, all
 assigned cards passed host CUDA and both services are healthy.
-**GPU 1 HDMI audio at 41:00.1 remains unbound.** No further assignments
-or shared audio module reloads were performed after that failure.
+**GPU 1 HDMI audio at 41:00.1 was unbound at the end of this series.**
+See the authorized recovery above.
 
 ## Final hardware results | 15 December, 04:43 MSK onward
 
@@ -261,9 +371,8 @@ for an index above 31 and returns -19 (ENODEV). The removal path does
 not decrement that index. The count, observed error and module inspection
 are consistent with exhaustion of this kernel's 32-probe limit.
 See audio-limit.log, minor.log and audio-retry.log. The shared module
-also owns the excluded 01:00.1. It was left loaded. No authorization
-exists to interrupt that function. **Leave 41:00.1 unbound and do
-not reassign cards pending an approved audio recovery window.**
+also owns 01:00.1. It was left loaded pending the subsequent approved
+audio recovery window documented above.
 
 At 05:29:40 MSK final-state.py exited 1 solely for that missing driver.
 All four original BDF/UUID pairs were visible with persistence enabled.
