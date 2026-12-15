@@ -167,6 +167,19 @@ timer_port: resw 1
 q35_hud_metrics: resb 128
 section .text
 %include "swarm/extract.inc"
+%include "swarm/ga102_therm.inc"
+global test_ga102_die
+test_ga102_die:
+    mov eax,edi
+    sw_ga102_die
+    ret
+sw_bad_therm_read:
+sw_bad_therm_valid:
+sw_bad_therm_zero:
+sw_bad_therm_limit:
+    mov eax,-1
+    ret
+
 global sw_vectors, test_extract, sw_doc_expr, test_reply, test_observe, sw_doc_state
 global sw_die, sw_used, sw_total, sw_pci, sw_wait_pct, sw_infer
 test_extract:

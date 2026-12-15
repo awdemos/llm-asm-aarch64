@@ -12,6 +12,14 @@ if not __debug__:
 hardware = '--hardware' in sys.argv
 lib=c.CDLL('build/libswarm-hw.so' if hardware else 'build/libswarm.so')
 if hardware:
+    lib.test_ga102_die.argtypes=[c.c_uint32]
+    for sample,expected in [(0xc00033c8,51),(0xc0002cf8,44),(0xc0002d20,45),
+                            (0xc00057f8,87),(0xc0005800,-1),(0xc0000000,-1),
+                            (0xc001ff00,-1),(0xc0023300,-1),(0xffffffff,-1)]:
+        assert lib.test_ga102_die(sample)==expected
+    for flags in range(8):
+        assert lib.test_ga102_die((flags<<29)|0x3300)==(51 if flags==6 else -1)
+    print('GA102 thermal status, boundaries and captured samples PASS')
     for name,value in dict(sw_die=64,sw_used=23111,sw_total=24576,sw_pci=256,sw_wait_pct=95).items():
         c.c_uint64.in_dll(lib,name).value=value
     c.c_uint8.in_dll(lib,'sw_infer').value=2

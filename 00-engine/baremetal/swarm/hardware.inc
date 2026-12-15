@@ -198,20 +198,12 @@ sw_preserve_io:
 
 ; Telemetry sampled at a decode boundary. Reject invalid or dangerous
 ; readings. PGRAPH is a wait-loop sample fraction, not a clock counter.
+%include "swarm/ga102_therm.inc"
 sw_measure:
     mov rdi,[gpu_bar0]
     mov eax,[rdi+0x20460]
     mov [sw_therm_raw],eax       ; retain the exact sample for the error path
-    cmp eax,-1
-    je sw_bad_therm_read
-    bt eax,29
-    jnc sw_bad_therm_valid
-    and eax,0x1fff8
-    shr eax,8
-    test eax,eax
-    jz sw_bad_therm_zero
-    cmp eax,88
-    jae sw_bad_therm_limit
+    sw_ga102_die
     mov [sw_die],rax
     mov rcx,[hud_wait_tot]
     test rcx,rcx
@@ -408,6 +400,22 @@ sw_hardware_run:
     say sw_smoke
     say sw_output
     call nl
+    say sw_sensor
+    mov rax,[sw_die]
+    call print_dec
+    say sw_d_therm
+    mov eax,[sw_therm_raw]
+    call hex
+    say sw_d_raw
+    mov rax,[sw_raw]
+    call print_dec
+    say sw_d_busy
+    mov rax,[sw_wait_pct]
+    call print_dec
+    say sw_d_used
+    mov rax,[sw_used]
+    call print_dec
+    call nl
     mov byte [sw_health],1
     cmp byte [sw_id],3
     jne .ready
@@ -509,6 +517,9 @@ sw_fail_site net_lost
 sw_fail_site fence
 %unmacro sw_fail_site 1
 
+sw_sensor:   db 'SW SENSOR die_c=',0
+sw_d_busy:   db ' busy_pct=',0
+sw_d_used:   db ' used_mib=',0
 sw_d_net:    db ' net=',0
 sw_d_ntok:   db ' ntok=',0
 sw_d_raw:    db ' raw=',0
