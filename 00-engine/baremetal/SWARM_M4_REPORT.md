@@ -1,8 +1,161 @@
-# Bare-metal swarm M4 | Recorded repair, hardware gate incomplete
+# Bare-metal swarm M4 | Live three-GPU UEFI capture passed
 
 15 December 2026 (MSK). Local branch `alesha-pro/baremetal-swarm`,
 base `209adc2`, initial hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
 No push or PR. The input SWARM_RFC.md remains untracked.
+
+## Follow-up | Live GOP film, 15 December 2026
+
+**PASS LIVE, exit 0, run `20261215T054116Z-d6a973e1`.** All three
+screens in the film come from this continuous run. Two of three cinema
+assignments passed. The original M4.3 requirement for three clean runs
+remains open. This follow-up started from `9f278fb`. Firmware is in
+`4886a64` and capture tools are in `ddbff0e`.
+
+### What ran
+
+One Linux host ran three isolated KVM/Q35 guests with OVMF and an
+emulated standard VGA GOP per guest. Each guest ran llm.asm directly,
+with a dedicated physical GA102 assigned through VFIO. "0% Linux" in
+the film refers to the guests. Doctor used GPU 2 (81:00.0), Witness
+GPU 1 (41:00.0) and Owner GPU 3 (c5:00.0). GPU 3 was idle at 1 MiB
+before assignment. All used Qwen4-35B-A3B UD-IQ4_XS with PLE.
+
+The [runbook](tests/live3term/README.md) describes the opt-in
+`SWARM=1 NASMFLAGS=-DSWARM_CINEMA` build and SWC2 profile 4. The
+firmware uses the native split WM, semantic 2x chat log, theme presets
+and GPU HUD. The WM header retains the usual key labels. The stage
+takes local control through COM1. Each local chat token goes to the
+display as it is decoded. Sender tokens, signed SWM1 HTTP payloads
+on the e1000 network and authenticated receiver records were checked
+for the three broadcasts and the final dialogue. System messages,
+roles, diagnostic results and routing labels come from firmware.
+
+This is a staged fault with live inference. The faulty Tiny C slot
+is present at boot. The scheduler launches the incident after roll call.
+Prompts supply the roles, preceding messages and telemetry, including
+the graph value. The model has no visual input. The diagnosis prompt
+receives the faulty source and test examples. The last reply receives
+the bank state. No generated line was replaced or slowed down. The
+serial trace also includes separate smoke and background throughput
+tokens. These workloads feed the meters and stay out of chat.
+The compute meter shows the GPU wait fraction. It is a proxy for load.
+The throughput chart takes one live slot result per refresh with fresh
+decode and holds its last sample when idle.
+
+### Timeline from the first captured frame
+
+| Seconds | Observed event |
+|---:|---|
+| 3.502 / 3.588 | COM1 g, then Doctor starts the 28-token greeting |
+| 7.376 / 7.671 | Witness responds in 28 tokens, then switches to Matrix |
+| 11.180 | Owner responds in 33 tokens, reporting 165 tok/s with a flat chart |
+| 15.299 | FAULT, 2,475 failures among 2,501 inputs for `x / 2500 * 100` |
+| 18.502 | Signed SOS to Doctor with source and five vectors including endpoint controls |
+| 21.877 / 22.632 | Doctor generates 78 tokens, including `PATCH: x * 100 / 2500` on attempt one |
+| 27.096 / 27.108 | Signed patch sent, Owner changes to amber |
+| 29.705 / 29.708 | Compile Bank B, pass 2,501/2,501 forward and reverse, atomically switch A to B |
+| 29.716 | HEALED, sample 1,706, fresh bars begin filling the throughput chart |
+| 29.750 | Witness verifies generation 2, CRC32 `0fb6e337` and 45% at 113.5 tok/s by signed status |
+| 34.339 / 37.630 | Witness asks in 18 tokens, Owner replies in 22 tokens |
+| 37.862 / 43.662 | Witness receives reply, followed by a 5.8 s live hold |
+
+The take lasted 40.16 s from g through the hold. Both banks remained
+in memory. The active CRC changed from `c88fa686` to `0fb6e337` without
+reboot or rollback. The first verified bar was 45%. The peak rate on
+the Owner was 165.4 tok/s.
+
+| Theme | Full repaint in RAM, ms | Including GOP copy and sfence, ms |
+|---|---:|---:|
+| Matrix | 0.705 | 2.502 |
+| Fault | 0.777 | 2.724 |
+| Patching | 0.770 | 2.607 |
+| Healed | 0.767 | 2.094 |
+
+These are guest TSC intervals from `SW THEME`. The sub-2 ms result
+applies to RAM only. The second column of timings includes the transfer
+to the GOP framebuffer. Neither measurement includes display scanout.
+
+### Validation and recovery
+
+* All 1,866 delivered network frames matched receive counts
+  (631/631, 590/590, 645/645). Zero residual, RXO, bad or missing
+  frames. Maximum polling gaps were 22/26/25 ms. The 141 signed
+  status responses took 382.600 ms at p99 and 471.664 ms maximum.
+  Stack watermarking is simulator-only. The hardware stack field
+  of 65536 does not measure usage.
+* After draining traffic, COM1 q led to GSP unload, bus mastering
+  off, S5 and three guest exits with status 0. VFIO groups were
+  released. All four original UUIDs returned to nvidia and all four
+  audio functions to snd_hda_intel, including 41:00.1. CUDA vectorAdd
+  passed on 3/3 assigned cards. No new Xid or AER events. All 36
+  endpoint and upstream AER counter files matched. ruach-studio.service
+  and comfyui.service restarted, with HTTP 200 on 3003/health and
+  8188/queue. The HDA registration count reached 28/32 since the
+  previous module reload. No module reload during this shoot.
+* Build run `20261215T052914Z-96b3196c` passed the stock build,
+  regression and short CPU_SIM suites (exit 0). Coverage includes
+  Tiny C, HTTP, verify, networking, bmload, fuzz replay, test-swarm,
+  test-swarm-hw and KVM discovery, 4,800/4,800 stress frames in 8 s,
+  two RPC rounds, repair and rollback. The four ordinary EFI hashes
+  and the legacy SWARM image match the five entries in the terminal
+  rehearsal table below. A forced cinema rebuild matched the captured
+  image byte for byte. GSP and both weight shards were checked.
+  The boot CD contained the new EFI. The read-only virtio weight
+  payload retained its original unused boot extent.
+
+| Artifact | SHA-256 |
+|---|---|
+| Cinema EFI | `3e710ffe89bb628a16cb1cd78dafa85953a05e64e5a9a99443c8c918a1157563` |
+| Boot CD | `634c74ac1bf5833b658f335c521b265e563a85ec21006d606c6894f241032e15` |
+| Weight ISO | `f7c11eb11e44c1bacf28182574800d6b72b1114cd76a6992b8803d7ce85bb52d` |
+| Final film | `b30f81b706da9468b7bf7773aa26c56ee0e638e59cdd775257103179b77c421b` |
+
+An early relative manifest path failed on re-exec before VFIO.
+Run `20261215T053434Z-a83d5cee` completed the exchange but failed the
+unchanged 100 ms polling gate (111 and 118 ms, exit 1). Moving full
+repaint into RAM and starting a fresh incident page with the Owner
+message avoided slow VGA reads during scrolling. Run
+`20261215T053841Z-0c63dc17` passed with a 30 ms maximum gap (exit 0),
+but the generated reply incorrectly claimed that B overwrote A.
+The final run supplied the actual bank state in the reply prompt,
+checked the expected CRC and extended the hold to cover both dialogue
+and wide shot. All three assignments recovered cleanly. Later host-only
+edits for manifest paths, free space, mode checks and worker pool
+shutdown received a preflight check (`20261215T054634Z-a2666a78`,
+exit 0). There was no fourth hardware assignment.
+
+### Media and checks
+
+Mac output lives under
+`~/dev/projects/agents/no-projects/frontier-ai-systems-2026-12/round4_2026-12-14/swarm_m4_cinema/`.
+
+* `node1_gop.mp4` through `node3_gop.mp4` contain 1,092 lossless RGB
+  frames each at 1280x800, 25 Hz. Parallel QMP requests used a common
+  monotonic grid. Request skew was 0.273 ms median, 27.728 ms at p99
+  and 45.301 ms maximum. Maximum deadline-to-completion was 65.655 ms.
+  `baremetal_swarm_3screen_sync_raw.mp4` is the unedited 3840x800
+  side-by-side source. Decoded RGB hashes of each master and each
+  corresponding crop matched the original screendumps.
+* `baremetal_swarm_llm_asm_cinema_1080p60.mp4` runs 43.683 s
+  (2,621 frames). Layout changes run at 60 Hz over the 25 Hz sources.
+  All three screens share the same source frame index. In focus the
+  active screen is pixel-for-pixel at 1280x800. The throughput inset
+  is an enlarged crop of the same Owner frame. All editorial graphics
+  sit outside the screens. The H.264 export uses CRF 16, yuv420p and
+  faststart. The 48 kHz stereo AAC target is 192 kb/s with
+  `swarm_movie_52s.mp3` at 0.28 gain and 1 s / 2.5 s fades.
+* Full decode passed. PCM correlation to the intended mix was 0.99892,
+  peak -13.4 dBFS, mean -28.6 dBFS. No gap of 300 ms or longer below
+  -55 dBFS. Audio playback was unavailable for direct listening.
+  All eight exported `qa_frames/frame_01.png` through `frame_08.png`
+  and a 45-sample motion sheet were visually inspected. No clipped
+  glyphs or overlapping panels. One period wraps to the start of the
+  next line in Witness chat. The side views give context at reduced size.
+* `transcript.txt` gives the dialogue and times. `transcript_raw.txt`
+  and `events.jsonl` preserve serial records, token IDs, capture timing
+  and recovery evidence. `proof/` holds checks and raw pixel digests.
+  Run `shasum -a 256 -c SHA256SUMS` in the output directory.
 
 ## Follow-up | Three live terminals, 15 December 2026, 07:50 MSK
 
