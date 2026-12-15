@@ -4,6 +4,30 @@
 sw_extract:
     mov byte [sw_doc_expr],0
     mov byte [sw_refused],1
+    ; Only the live prompt permits prose. Consume one line-initial
+    ; PATCH: marker or leave the whole response for the usual parser.
+    cmp byte [sw_cfg+7],4
+    jne .left
+    xor edx,edx
+.scan:
+    lea eax,[rdx+6]
+    cmp eax,ecx
+    ja .left
+    cmp dword [rsi+rdx],'PATC'
+    jne .advance
+    cmp word [rsi+rdx+4],'H:'
+    jne .advance
+    test edx,edx
+    jz .found
+    cmp byte [rsi+rdx-1],10
+    jne .out
+.found:
+    add rsi,rax
+    sub ecx,eax
+    jmp .left
+.advance:
+    inc edx
+    jmp .scan
 .left:
     test ecx,ecx
     jz .out

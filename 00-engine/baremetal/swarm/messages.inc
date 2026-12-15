@@ -401,6 +401,33 @@ sw_message:
     cmp rax,[rbp+L_IN]
     jb .conflict
     je .duplicate
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .allowed
+    cmp dword [sw_kind],1
+    ja .allowed
+    cmp qword [sw_inc],1
+    jne .bad
+    cmp byte [sw_text],0
+    je .bad
+    cmp dword [sw_kind],1
+    je .answer
+    cmp byte [sw_id],3
+    jne .role
+    cmp byte [rbx],2
+    jne .role
+    cmp byte [sw_health],4
+    jne .role
+    cmp byte [sw_talk],0
+    jne .limit
+    jmp .allowed
+.answer:
+    cmp byte [sw_id],2
+    jne .role
+    cmp byte [rbx],3
+    jne .role
+.allowed:
+%endif
     cmp dword [sw_kind],1
     je .reply
     cmp qword [sw_reply],0
@@ -440,6 +467,12 @@ sw_message:
     mov [rbp+L_COOL],rax
     inc qword [rbp+L_DONE]
 .commit:
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .record
+    call sw_live_rx
+.record:
+%endif
     call sw_record
     mov rax,[sw_msg_id]
     mov [rbp+L_IN],rax
@@ -480,9 +513,21 @@ sw_message_next:
     mov [sw_reply],rax
     test rax,rax
     jz .ask
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .legacy
+    xor eax,eax
+    cmp byte [sw_talk],2
+    jne .out
+.legacy:
+%endif
     mov qword [rbp+L_PENDING],0
     inc qword [rbp+L_REPLIES]
     mov dword [sw_kind],1
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    je sw_live_send
+%endif
     mov dword [sw_text],'PONG'
     mov byte [sw_text+4],0
     jmp sw_enqueue
@@ -519,6 +564,10 @@ sw_message_next:
     lea rax,[r13+10000]
     mov [rbp+L_DUE],rax
     mov dword [sw_kind],0
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    je sw_live_send
+%endif
     mov dword [sw_text],'PING'
     mov byte [sw_text+4],0
     jmp sw_enqueue
@@ -528,6 +577,10 @@ sw_enqueue:
     inc qword [rbp+L_OUT]
     jz sw_counter_end
     call sw_pair_out
+%ifdef SWARM_HW
+    mov eax,[sw_kind]
+    mov [rbp+L_KIND],eax
+%endif
     call sw_record
     mov dword [rbp+L_ROUTE],MSG_POST
     lea rdi,[sw_json]

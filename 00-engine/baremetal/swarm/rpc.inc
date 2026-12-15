@@ -27,6 +27,7 @@
 %define L_GOT 168
 %define L_DONE 176
 %define L_LOCAL 184
+%define L_KIND 188
 %define L_OBS 192
 %define L_LASTSHA 384
 %define L_ACCEPT 424
@@ -42,6 +43,9 @@
 %include "swarm/http.inc"
 %include "swarm/messages.inc"
 %include "swarm/repair.inc"
+%ifdef SWARM_HW
+%include "swarm/live_wire.inc"
+%endif
 
 ; EAX = zero-based ID
 sw_lane:
@@ -219,6 +223,14 @@ sw_progress:
     call sw_client_send
     test eax,eax
     jz .out
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .sent
+    cmp dword [rbp+L_SENT],0
+    jne .sent
+    call sw_live_tx
+.sent:
+%endif
     mov eax,[rbp+L_TX]
     mov [rbp+L_SENT],eax
     mov dword [rbp+L_STATE],3
@@ -257,6 +269,10 @@ sw_progress:
     mov dword [rbp+L_STATE],5
     ret
 .choose:
+%ifdef SWARM_HW
+    cmp byte [sw_quiet],0
+    jne .out
+%endif
     cmp r13,[rbx+80]
     jb .jobs
     lea rax,[r13+2000]

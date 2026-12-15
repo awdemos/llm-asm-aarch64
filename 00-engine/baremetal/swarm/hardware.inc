@@ -276,11 +276,23 @@ sw_begin:
 
 ; One synchronously fenced decode step. Feed raw bytes into a bounded
 ; response, and independently into a printable four-line GOP window.
+%include "swarm/live.inc"
 sw_decode:
     mov edi,[sw_token]
     call llm_hal_decode_piece
     mov rsi,rax
     mov rcx,rdx
+    cmp byte [sw_cfg+7],4
+    jne .append
+    push rsi
+    push rcx
+    call sw_live_piece
+    pop rcx
+    pop rsi
+    cmp byte [sw_tok_tag],'B'
+    jne .append
+    mov dword [sw_out_len],0
+.append:
     mov eax,[sw_out_len]
     add rax,rcx
     cmp rax,512
@@ -356,6 +368,13 @@ sw_decode:
 sw_story: db 'Describe the journey of a photon from the Sun to an ocean reef. Write a detailed narrative in English.'
 sw_story_len equ $-sw_story
 sw_story_begin:
+    cmp byte [sw_cfg+7],4
+    jne .legacy
+    mov byte [sw_tok_tag],'B'
+    lea rdi,[sw_monitor]
+    mov esi,sw_monitor_len
+    jmp sw_begin
+.legacy:
     lea rdi,[sw_story]
     mov esi,sw_story_len
     jmp sw_begin
@@ -387,6 +406,7 @@ sw_hardware_run:
     jz sw_bad_baseline
 .smoke:
     call sw_story_begin
+    mov byte [sw_tok_tag],'S'
 .more:
     mov eax,[sw_token]
     cmp eax,[llm_info_cur+LLM_INFO_TOK_IM_END]
@@ -437,6 +457,10 @@ sw_hardware_run:
     call net_now_ms
     mov [sw_last],rax
     mov byte [sw_online],1
+    mov byte [sw_tok_tag],'B'
+    cmp byte [sw_cfg+7],4
+    jne .loop
+    mov byte [sw_infer],0
 .loop:
     call swarm_io_step
     call swarm_job_step
@@ -461,6 +485,7 @@ sw_hardware_run:
     je .stats
     call sw_event
 .stats:
+    call sw_live_tel
     call net_now_ms
     cmp rax,[sw_log]
     jb .work
@@ -468,6 +493,19 @@ sw_hardware_run:
     mov [sw_log],rax
     call sw_stats
 .work:
+    cmp byte [sw_cfg+7],4
+    jne .legacy
+    cmp byte [sw_id],3
+    jne .loop
+    cmp byte [sw_go],0
+    je .loop
+    cmp byte [sw_talk],0
+    je .active
+    mov byte [sw_infer],0
+    jmp .loop
+.active:
+    mov byte [sw_infer],2
+.legacy:
     cmp byte [sw_id],1
     jne .non_doctor
     cmp byte [sw_doc_state],0
@@ -504,6 +542,8 @@ sw_fail_site vram_used
 sw_fail_site prompt_len
 sw_fail_site ctx_limit
 sw_fail_site decode_tsc
+sw_fail_site piece
+sw_fail_site dialog
 sw_fail_site sample
 sw_fail_site net_init
 sw_fail_site owner_cfg
@@ -631,6 +671,7 @@ sw_shutdown:
 ; receipt separate from all HTTP scratch used during forward.
 %include "swarm/prompt.inc"
 sw_generate:
+    mov byte [sw_tok_tag],'D'
     call sw_prepare_prompt
     call net_now_ms
     add rax,30000
@@ -643,7 +684,12 @@ sw_generate:
     mov eax,[sw_token]
     cmp eax,[llm_info_cur+LLM_INFO_TOK_IM_END]
     je .eos
-    cmp dword [sw_ntok],96
+    mov eax,96
+    cmp byte [sw_cfg+7],4
+    jne .limit
+    mov eax,144
+.limit:
+    cmp dword [sw_ntok],eax
     jae .length
     call sw_decode
     jc .length
@@ -657,6 +703,7 @@ sw_generate:
     mov [sw_draw],rax
     call sw_ui_update
     call sim_render
+    call sw_live_tel
     jmp .next
 .eos:
     mov edi,eax

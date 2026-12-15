@@ -234,6 +234,12 @@ sw_patch:
     call sw_string
     mov byte [rdi],0
     call sw_record
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .accepted
+    call sw_live_rx
+.accepted:
+%endif
     jmp sw_accepted
 .denied:
     mov eax,403
@@ -391,6 +397,15 @@ sw_verify_observation:
     cmp dword [sw_confirm],0
     jne .out
     mov eax,[sw_values+V_CRC]
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .confirm
+    cmp qword [sw_values+V_BAR],0
+    je .out
+    call sw_live_verified
+    mov eax,[sw_values+V_CRC]
+.confirm:
+%endif
     mov [sw_confirm],eax
     call sw_observation_record
 .out:
@@ -428,6 +443,13 @@ sw_repair_next:
     jne .out
     cmp dword [sw_confirm],0
     jne .out
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .auto
+    cmp byte [sw_sos],1
+    jne .out
+.auto:
+%endif
     cmp r13,[sw_doc_due]
     jb .out
     cmp byte [sw_doc_state],2
@@ -473,6 +495,13 @@ sw_repair_next:
     mov byte [sw_sos],1
     mov dword [sw_kind],3
     lea rdi,[sw_text]
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .demo
+    call sw_live_sos
+    jmp .send
+.demo:
+%endif
     put 'DEMO FAULT / TPS GRAPH',0
     jmp .send
 .result:

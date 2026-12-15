@@ -2,6 +2,12 @@
 ; Only the outer scheduler may launch generation or enter the slot VM.
 swarm_job_step:
     call sw_local_input
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .normal
+    call sw_live_step
+.normal:
+%endif
     cmp byte [sw_id],1
     je sw_doctor
     cmp byte [sw_id],3
@@ -47,6 +53,15 @@ sw_local_input:
     mov byte [sw_stop],1
     ret
 .not_stop:
+    cmp byte [sw_cfg+7],4
+    jne .normal
+    cmp al,'g'
+    je sw_live_go
+    cmp al,'f'
+    jne .out
+    mov byte [sw_quiet],1
+    ret
+.normal:
 %endif
     cmp al,'!'
     je .cancel
@@ -192,6 +207,14 @@ sw_run_slot:
     jc sw_timeout
     cmp byte [sw_reject_kind],0
     jne .grammar
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .compile
+    lea rdi,[sw_live_line]
+    put 'SW COMPILING B'
+    call sw_live_finish
+.compile:
+%endif
     mov dword [slot_vm_error],0
     lea rdi,[sw_candidate]
     mov esi,[sw_candidate_len]
@@ -225,6 +248,25 @@ sw_run_slot:
     mov [sw_code],al
     jmp sw_change
 .published:
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .count
+    lea rdi,[sw_live_line]
+    put 'SW TEST '
+    mov eax,[sw_tested]
+    call sw_decimal
+    put ' '
+    mov eax,[slot_b+S_REV]
+    call sw_decimal
+    put 13,10,'SW SWAP A B '
+    mov eax,[slot_a+S_CRC]
+    call sw_crc_text
+    put ' '
+    mov eax,[slot_b+S_CRC]
+    call sw_crc_text
+    call sw_live_finish
+.count:
+%endif
     inc dword [sw_swaps]
     mov byte [sw_staged],3
     mov rax,[sw_sample]
@@ -277,6 +319,20 @@ sw_postcheck:
 %ifdef SWARM_CI
     cmp byte [sw_case],8
     je sw_rollback
+%endif
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .healed
+    lea rdi,[sw_live_line]
+    put 'SW HEALED '
+    number [sw_sample]
+    put ' '
+    number [sw_raw]
+    put ' '
+    movzx eax,byte [hud_tps_hist+31]
+    call sw_decimal
+    call sw_live_finish
+.healed:
 %endif
     mov byte [sw_health],4
     mov word [sw_code],0

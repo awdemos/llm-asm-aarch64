@@ -24,3 +24,11 @@ sw_therm_raw: resd 1
 sw_interval_index: resd 1
 sw_interval_count: resd 1
 sw_intervals: resq 32
+sw_tok_tag: resb 1
+sw_quiet: resb 1
+sw_go: resb 1
+sw_talk: resb 1             ; 0 idle, 1 ask received, 2 generated, 3 sent
+sw_due_ms: resq 1
+sw_dialog: resb 193
+sw_live_line: resb 1100
+sw_misses: resd 1

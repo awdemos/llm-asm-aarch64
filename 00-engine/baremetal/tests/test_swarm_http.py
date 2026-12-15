@@ -51,6 +51,18 @@ if hardware:
         assert lib.test_extract(data,len(data))==reason
         raw=(c.c_char*65).in_dll(lib,'sw_doc_expr').value
         assert raw==(b'' if reason else data.strip())
+    mode=(c.c_uint8*8).in_dll(lib,'sw_cfg')
+    mode[7]=4
+    attempt.value=1
+    assert b'PATCH:' in lib.test_prompt() and lib.test_prompt().endswith(report)
+    for prefix in (b'',b'PATCH: ',b'Integer truncation.\nPATCH: '):
+        data=prefix+b'(x * 100) / 2500\r\n'
+        assert lib.test_extract(data,len(data))==0
+        assert (c.c_char*65).in_dll(lib,'sw_doc_expr').value==data[len(prefix):].strip()
+    for data in (b'PATCH: x/25\nPATCH: x',b'PATCH: x; bad',b'inline PATCH: x',b'PATCH: ',b'PATCH: x\nmore'):
+        assert lib.test_extract(data,len(data))!=0
+    mode[7]=0
+    attempt.value=0
     print('hardware extraction PASS')
 lib.test_net_init()
 peer=(c.c_ubyte*384).in_dll(lib,'peer_table')

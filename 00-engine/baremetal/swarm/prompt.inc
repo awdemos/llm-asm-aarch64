@@ -2,9 +2,18 @@
 ; Return (RDI, RSI) for sw_begin. REP STOSQ advances RDI past the HUD.
 sw_prepare_prompt:
     lea rdi,[sw_prompt]
+    cmp byte [sw_cfg+7],4
+    jne .legacy
+    put 'Diagnose this broken Tiny C throughput bar for an operator. In 2 short plain English sentences explain why ',10
+    put 'integer division loses the fractional part below full scale and how to preserve it. Then on a new final line ',10
+    put 'write PATCH: followed by ONLY the corrected arithmetic expression for floor percent, using x once, positive ',10
+    put 'integers, * / and parentheses. No markup, code fences or semicolon. Vectors are [x, expected, actual].',10
+    jmp .report
+.legacy:
     put 'Repair the broken Tiny C return expression. Return ONLY one arithmetic expression using x once, positive '
     put 'integers, * / and parentheses. No code block or explanation. x is tenths of tokens/s from 0 to full. '
     put 'Output integer percent rounded down. Vectors are [x, expected, actual].',10
+.report:
     lea rsi,[sw_report]
     mov ecx,[sw_report_len]
     rep movsb

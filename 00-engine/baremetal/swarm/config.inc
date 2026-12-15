@@ -62,7 +62,11 @@ sw_static:
     jne .fail
     cmp dword [sw_cfg],'SWC2'
     jne .fail
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+%else
     cmp byte [sw_cfg+7],3
+%endif
     ja .fail
 %ifndef SWARM_CI
     cmp byte [sw_cfg+7],2
@@ -92,6 +96,17 @@ sw_static:
     bt edx,ecx
     jnc .fail
     mov [sw_mask],dl
+%ifdef SWARM_HW
+    cmp byte [sw_cfg+7],4
+    jne .legacy
+    cmp dl,7
+    jne .fail
+    cmp al,3
+    sete cl
+    cmp cl,[sw_cfg+6]
+    jne .fail
+.legacy:
+%endif
     cmp byte [sw_cfg+7],3
     jne .keys
     cmp al,3

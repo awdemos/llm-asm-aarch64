@@ -273,6 +273,10 @@ swarm_io_step:
     jnz .peer
     cmp byte [net_up],0
     je .done
+%ifdef SWARM_HW
+    cmp byte [sw_quiet],0
+    jne .done
+%endif
     cmp rax,[sw_next]
     jb .done
     call sw_beacon
