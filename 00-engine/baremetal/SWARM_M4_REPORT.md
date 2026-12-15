@@ -1,10 +1,335 @@
-# Bare-metal swarm M4 | NO-GO on GPU 3, cycle 1
+# Bare-metal swarm M4 | Recorded repair, hardware gate incomplete
 
 15 December 2026 (MSK). Local branch `alesha-pro/baremetal-swarm`,
 base `209adc2`, initial hardware profile `f35aae987ba455734f1f899427e728809d1dc45e`.
 No push or PR. The input SWARM_RFC.md remains untracked.
 
-## Current result | BAR matching, 04:35-04:36 MSK
+**M4 NO-GO.** Nine of nine single-card qualifications passed. The
+two-node repair passed. One real three-node repair reached HEALED and
+independent VERIFIED, but the Owner recorded one RX residual.
+**0/3 clean three-node runs.** All GPUs returned to nvidia, all
+assigned cards passed host CUDA and both services are healthy.
+**GPU 1 HDMI audio at 41:00.1 remains unbound.** No further assignments
+or shared audio module reloads were performed after that failure.
+
+## Final hardware results | 15 December, 04:43 MSK onward
+
+### Why the guest stopped and what changed
+
+Commit `4075002` assigned a distinct COM1 code to each of the 20
+branches into sw_bad_run. The host checked all branch targets and
+strings. One authorized diagnostic boot on c5 produced this line.
+
+```text
+SW NO-GO code=therm_valid net=1 ntok=1 raw=827 bar0_therm=00000000C00033C8 vram_cur=0000000567800000 vram_lim=00000005EFA00000 usable_fb=0000000600000000 ctx=65536 node=3
+```
+
+The guest reached its first decode and rejected the status bits of
+BAR0 + 0x20460. It drained and entered S5. After driver recovery and a
+passing CUDA test, ten read-only samples of that same c5 register under
+the host driver showed bits 31:29 = 110 every time, with 44.97 to
+45.13 C against a concurrent NVML reading of 43 C. The guest sample
+decodes to 51 C. The prior predicate required bit 29 set. Commit
+`e64acc0` accepts only the observed upper field
+`(sample & 0xfffe0000) == 0xc0000000`. All ones, zero temperature
+and 88 C or above still stop the run. This interpretation is empirical
+for these GA102 boards. The sensors need not report identical values.
+
+The first successful smoke after that fix exposed a second problem.
+An accepted MTP token can be returned from a queue without launching
+a kernel. Dividing by one such interval gave a spurious tps10 of
+249559891. That boot is excluded from qualification. Commit
+`46f5a16` uses the total TSC duration of up to 32 recent decode_step
+calls and counts each token once. The display excludes prefill,
+rendering and serial output. Only the graph input is capped at 2500
+tenths of a token/s. The independent observer uses the same bound.
+PGRAPH reports the fraction of busy wait samples or an instantaneous
+busy bit when there were no wait samples. VRAM used is usable FB minus
+the free M2 allocation range, including reservations.
+
+### Single-card qualification
+
+The first six boots used `46f5a16`. GPU 1, the two-node run and all
+three-node boots used `e72a3d4`, which corrects the Doctor prompt
+pointer after smoke (see the diagnostic cases below). All nine used
+Qwen4-35B-A3B UD-IQ4_XS with the original nonempty PLE, physical GA102,
+64 GiB per VM and the read-only virtio-blk path. The separate optical
+boot prefix contains the EFI and GSP. The full image and payloads were
+read back and hashed before assignment. Both no-GPU transport checks
+passed. The host used a socketpair per e1000, separate std VGA,
+a 128 GiB q35 hole, OVMF X-PciMmio64Mb=131072 and private tmpfs state.
+
+| Host GPU, BDF, group, role | Cycle | READY s | QEMU exit s | BAR0 C | Smoke tok/s | PGRAPH % | S5 / host CUDA |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 3 c5:00.0 18 Owner | 1 | 30.335 | 31.752 | 51 | 146.6 | 99 | PASS |
+| 3 | 2 | 30.517 | 31.929 | 51 | 145.9 | 0 | PASS |
+| 3 | 3 | 27.055 | 28.472 | 50 | 146.4 | 100 | PASS |
+| 2 81:00.0 33 Doctor | 1 | 30.654 | 32.074 | 51 | 144.8 | 0 | PASS |
+| 2 | 2 | 30.307 | 31.709 | 49 | 145.3 | 0 | PASS |
+| 2 | 3 | 30.236 | 31.692 | 48 | 146.4 | 0 | PASS |
+| 1 41:00.0 50 Witness | 1 | 32.518 | 33.930 | 44 | 145.8 | 0 | PASS |
+| 1 | 2 | 29.189 | 30.582 | 51 | 145.2 | 0 | PASS |
+| 1 | 3 | 30.468 | 31.892 | 47 | 145.1 | 0 | PASS |
+
+Times use the launcher's monotonic detection of READY with a network
+beacon and a stats line. Every guest reported 22398 MiB used out of
+24576. COM1 shows FWSEC, GSP_INIT_DONE, M2, engine setup, 16 tokens of
+real text and READY. Smoke prose varied across boots. It is separate
+from the controlled token parity experiment. Each qualification sent
+COM1 q, saw GSP unload, `SW FENCES FREE UNLOAD HALTED BME_OFF`,
+guest-shutdown and exit 0. Each checked UUIDs, CPU-visible PCI state,
+kernel events and a 50,000-element CUDA vectorAdd by UUID after rebind.
+
+### GPU 2 parity and throughput
+
+The instrumented EFI comparison ran on host 81:00.0. Both variants
+retained the boot, measurement and shutdown code. During measurement
+the baseline embedded the unmodified ordinary qwen35_bm.bin with the
+swarm dispatcher inactive. The other embedded the SWARM engine and
+polled during inference. The same RO payload served both VMs. The
+fixed ChatML input included 540 copies of `a1` followed by a request
+for the integers 1 through 500. It tokenized to 1142 tokens. A premature
+EOS rejected a trial. The benchmark stored all 256 greedy IDs per trial
+and accumulated TSC intervals inside decode_step.
+
+| Repetition | Ordinary engine tok/s | Active swarm tok/s | ID mismatches, first 128 / full 256 |
+|---|---:|---:|---:|
+| 1 | 159.322 | 159.396 | 0 / 0 |
+| 2 | 159.277 | 158.858 | 0 / 0 |
+| 3 | 158.980 | 159.001 | 0 / 0 |
+| 4 | 159.150 | 158.634 | 0 / 0 |
+| 5 | 158.683 | 159.040 | 0 / 0 |
+| Median | 159.149872 | 159.001329 | 0 / 1280 total |
+
+The ratio was **99.9067%** against the 95% threshold. Five consecutive
+baseline trials were paired by index with five consecutive active
+trials in a second boot. They were not interleaved. The input and output
+IDs, engine digests and exact timing are in bench/bench.inc,
+bench/comparison.json and bench/build.log. The timed single-card
+network load used ARP on the socketpair. All 895 requests received
+replies. The last guest stats snapshot reported 894 DD and 894 RX
+frames, peak 48, p99/max full drain gaps 1/6 ms and zero bad,
+overflow, busy, skipped or residual counts. These trials did not time
+concurrent inference on three boards or six HTTP conversations.
+
+### Twenty diagnostic inputs
+
+The input list in validation/reports.jsonl was fixed before inference,
+SHA-256 `133ab41e757af681bd473e9632906d729e5ebd5fa8ca24c776e5206168acd890`.
+It contains 20 distinct reports for the same early integer division
+fault. Case 1 has the production five vectors and a measured tps10 of
+1466 from qualification. The video has the same scenario and a different
+dynamic value of 1204. Other inputs vary the vectors and live field.
+The broken slot supplied the observations. This is a bounded sample of
+one fault family.
+
+An initial batch in cases/ failed 20/20 at the output length limit.
+Clearing the HUD with REP STOSQ advanced RDI past the buffer, so the
+model did not receive the intended prompt. Commit `e72a3d4` restores
+RDI to sw_prompt on return. A native regression checks the returned
+address, length, bytes and retry context. The invalid batch is preserved
+separately. The corrected run used exactly the original input list.
+
+The real GPU 2 Doctor used the production sw_generate path, greedy
+ChatML with thinking disabled, a 96-token limit and 512 output bytes.
+The template in swarm/prompt.inc requests one arithmetic expression
+using x once, positive integers, multiplication, division and
+parentheses. It describes the units and rounding, appends the report,
+and on retry includes the previous expression and rejection receipt.
+There is no target expression in the instruction. A separate native
+process ran the production Tiny C slot for each answer, checked both
+directions over 0..2500 and compared results independently. Retries
+used the measured failure to construct the receipt. These 20 cases
+test model output and the local slot, without claiming 20 signed
+end-to-end repairs.
+
+* First attempt **19/20**, cumulative through three **19/20**.
+  The thresholds were 16 and 19. No invalid candidate was accepted.
+* Cases 8, 10 and 16 passed with `(x * 4) / 100`, CRC 2e997c7d.
+  The other 16 successes compiled to CRC 0fb6e337.
+* Case 4 returned `(x * 4) / 25`. The forward test at x=7 observed
+  1 instead of 0. Attempts 2 and 3 each reached 96 tokens, LENGTH.
+  Bank A stayed active at generation 1, CRC c88fa686. See
+  validation/pass{1,2,3}/scores.json for every answer and receipt.
+
+### Real repairs and the recording
+
+The preliminary two-node boot on 81 and c5 passed. Both models answered.
+Node 1 produced `(x * 100) / 2500` on attempt 1 and verified generation 2,
+CRC 0fb6e337, 52%. Both guests shut down and passed host CUDA.
+This boot is separate from the three-node count.
+
+In **one three-node boot**, all three physical boards answered. Each
+guest saw its own virtual 01:00.0 (packed 256), distinct from the host
+BDF and UUID in its journal. Every guest printed the full GGUF and PLE
+load markers. The three load intervals overlapped by 7.5185 s. Each
+process reported VmLck 67125072 kB. QMP and the EFI agreed on all
+three BARs. The three smoke continuations began with "The journey begins
+in the heart of a star." All 19 signed status responses had
+`model_ready=true`, `sim=false`, BAR0 temperature and 22398/24576 MiB.
+All six directions had a response by 0.5464 s after the last READY.
+The largest and nearest-rank p99 observed HTTP request-data to
+response-data interval was 13.776 ms, excluding the TCP handshake.
+
+| Node | READY s | Smoke C / tok/s | Status C | Status tok/s | PGRAPH % | Age ms | Full drain p99/max ms | RX peak | DD / RX | Residual |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 Doctor, GPU 2 | 31.063 | 53 / 146.8 | 59-60 | 116.7-136.9 | 100 | 1-2705 | 1 / 17 | 3 | 107 / 107 | 0 |
+| 2 Witness, GPU 1 | 32.479 | 48 / 144.6 | 57-60 | 123.0-129.1 | 0-100 | 1-10 | 10 / 13 | 12 | 71 / 71 | 0 |
+| 3 Owner, GPU 3 | 31.776 | 51 / 146.6 | 60-63 | 115.3-145.0 | 0-100 | 2-14 | 7 / 18 | 6 | 117 / 117 | **1** |
+
+READY here uses COM1 timestamps from each launch. Ranges describe
+signed observations. The Doctor stopped generating after answering,
+so its displayed speed retained the last sample and its age grew.
+The table uses the final periodic SW STAT for each node. The switch
+enforced 100 frames/s and burst 16 per source-destination pair.
+No guest reported a bad frame, RX overflow, TX busy, skipped sequence
+or false OFFLINE. The Owner exhausted one bounded RX pass, first
+visible at 2717 guest ms, with one recheck and one residual event.
+That counter counts passes with work pending. It does not count
+lost packets. There was no full switch versus DD loss measurement
+at shutdown because the host assertion fired before the final
+switch totals were saved. The strict clean-run check **failed**.
+
+The verified transaction, from live1/events.jsonl and COM1, used run
+`f93190f6efbd78bb36b2e7d71943687d`. Times below are relative to the
+first three-screen capture, using the host monotonic clock. Event
+times refer to host receipt and can trail the display.
+
+| ms | Observation |
+|---:|---|
+| 528 | Witness saw signed FAULT, gen 1, c88fa686, sample 170, tps10 1303, bar 0. |
+| 826-830 | Doctor received source `x / 2500 * 100`, five vectors and live [1204,48,0]. Owner sent SOS. |
+| 1123 | Doctor COM1 printed `SW ANSWER 1 13 0 (x * 100) / 2500`. |
+| 1329-1330 | Signed patch POST and accepted PATCHING receipt. |
+| 1354 | QMP captured PATCHING at sample 258. |
+| 1395 | Owner logged one A to B swap at sample 258 with 2501 forward and 2501 reverse passes. Gen 2, 0fb6e337. Bank A digest unchanged. HEALED followed at sample 259. |
+| 1401 | First live column in the recording, 114.8 tok/s. |
+| 1424-1458 | Witness saw sample 262, gen and sample_gen 2, tps10 1154 and 46%. It recorded confirmation 263643959 (0fb6e337). |
+| 1521 | Twelve visible columns and Witness VERIFIED. The plot later filled all 32 columns. |
+
+The switch checked SWM1 HMACs while the guests were running. Secrets
+were ephemeral. The compressed capture preserves all 294 original
+1280x800 QMP PPMs and their hashes. The MP4 contains all 98 triplets
+in order, silent H.264, three screens side by side at native resolution
+with 140 black lines above and below, no overlays or speed changes.
+Each presentation time is the mean of the three request/response
+midpoints relative to the first frame, rounded to milliseconds.
+All 98 decoded timestamps matched and span 0 to 3948 ms. The maximum
+within-triplet midpoint spread was 19.037 ms. PATCHING occupies a
+single captured frame. No frame was held longer for readability.
+This is the recorded functional repair, **0/3 clean runs accepted**.
+
+| Mac file under swarm_m4_hardware/ | Frame (zero-based) or contents |
+|---|---|
+| `01_fault_3gpu.png` | 25, 1024 ms |
+| `02_patching_3gpu.png` | 34, 1354 ms |
+| `03_healed_3gpu.png` | 61, 2426 ms |
+| `baremetal_swarm_3gpu_raw.mp4` | 3840x1080, SHA-256 `8a7b3bd0fe16db3a5eeb8b4df3388545c36f118924fbf002f792b5649a8f568a` |
+| `events.jsonl` | Merged capture times, serial events, decoded signed exchanges and recovery observations |
+| `media.sha256`, `video.json` | File hashes and timestamp verification data |
+
+### Host recovery and the remaining audio failure
+
+All three VMs received COM1 q, completed GSP event 0x100c result 0,
+reported fences free, GSP halted and bus mastering disabled, powered
+off through ACPI S5 and exited 0. No QMP RESET occurred. Host recovery
+confirmed no open VFIO group descriptors, removed temporary ACLs and
+cleared all overrides. Every GPU function rebound to nvidia and every
+assigned UUID passed CUDA vectorAdd following this three-VM boot.
+All three audio functions initially rebound. However, restoring in the
+order c5, 41, 81 exchanged the original /dev/nvidia minors for 41 and
+81. The persistence daemon reported open failures on those two BDFs.
+The NVML command printed success as well as an error. Read-back
+correctly rejected the disabled modes. window.sh exited its run loop
+and restarted both user services.
+
+A subsequent host-only recovery stopped those two services again,
+temporarily isolated only 41 and 81, and rebound 81 before 41.
+No guest started in that step. It recovered the original minor order
+and enabled persistence. During this recovery **41:00.1 failed to bind
+to snd_hda_intel with ENODEV**. A later explicit per-function retry
+also failed. The device is still visible as 10de:1aef and unbound with
+an empty override. The audio assertion stopped the recovery script
+before the additional CUDA check on 41. The additional check on 81
+passed. No further GPU assignments were made.
+
+The host is running 5.15.0-185-generic. audio-state.log records exactly
+32 HDA NVidia pcm=3 registrations since boot, including repeated
+registrations of the same functions. Entry 32 is 81:00.1. The installed
+snd-hda-intel.ko has a static probe index dev.25. Its azx_probe checks
+for an index above 31 and returns -19 (ENODEV). The removal path does
+not decrement that index. The count, observed error and module inspection
+are consistent with exhaustion of this kernel's 32-probe limit.
+See audio-limit.log, minor.log and audio-retry.log. The shared module
+also owns the excluded 01:00.1. It was left loaded. No authorization
+exists to interrupt that function. **Leave 41:00.1 unbound and do
+not reassign cards pending an approved audio recovery window.**
+
+At 05:29:40 MSK final-state.py exited 1 solely for that missing driver.
+All four original BDF/UUID pairs were visible with persistence enabled.
+The three assigned graphics functions retained flr, including after
+the kernel default write on 81 and 41. All 36 AER files on the three
+pairs and upstream ports were unchanged. No new Xid, AER or IOMMU
+faults appeared. The kernel did log GPU audio detach warnings and
+NVLink shutdown notices. There was no host reboot, shared bus reset,
+global ID change, module unload or change to the host network.
+No QEMU, VFIO group, temporary boot state, scratch media or lock
+remained after cleanup. The original weights and boot media were
+read only.
+
+| Host BDF | UUID | Final state |
+|---|---|---|
+| 01:00.0 | GPU-87547215-f876-fd2b-9970-f899e1cb5dd5 | Excluded, never assigned |
+| 41:00.0 | GPU-88c36ce2-6837-ea9e-d89a-d58def400bba | nvidia minor 2, 527 MiB, **.1 unbound** |
+| 81:00.0 | GPU-380969c1-e71b-2045-c193-fd5a8e398a19 | nvidia minor 1, 1 MiB, .1 snd_hda_intel |
+| c5:00.0 | GPU-f3f23280-5984-c476-1839-3c58cc305a02 | nvidia minor 0, 1 MiB, .1 snd_hda_intel |
+
+The service checks found no active connections and an empty ComfyUI
+queue before both stops. GPU 1 fell to 1 MiB each time. The two
+windows started around 05:20:06 and 05:24:48 MSK, with start commands
+for both services at 05:23:11 and 05:25:02. The final check found
+ruach-studio.service PID 775211 and comfyui.service PID 775212 both
+active/running, HTTP 200 on 3003/health (ok) and 8188/queue.
+The second wrapper's `restored=0` includes the failed HDMI assertion.
+
+### Build and evidence index
+
+The four ordinary EFI hashes matched the M0/M1 references byte for
+byte. verify, test-net, test-bmload, Tiny C, HTTP security, fuzz-replay,
+test-swarm and test-swarm-hw passed. A post-run CPU_SIM KVM check
+passed discovery, 4800/4800 normal frames in 8 seconds, recovery
+after deliberate overload, two RPC rounds in six directions (26 status
+responses, p99 and max 402.654 ms), first repair and rollback. These
+short tests did not rerun the full earlier 600-second and 180-boot
+campaigns. CPU_SIM measurements are separate from hardware results.
+
+| Artifact | SHA-256 |
+|---|---|
+| M4.1 and GPU 2 qualification EFI | `41876f1d3a5b01dd4e6da8969b3618221fb9ab185865f1f2f7ffb9fad26a296b` |
+| Corresponding RO ISO | `26103bcc7acaf003e52ac22d81ea98fe21db77f850c04665009d9d0756f0576f` |
+| Final SWARM_QWEN35.EFI | `641e9fa8c5da33bf161b936d67cb6a7196f7b7ab70cf6e5bf01618515615b88c` |
+| Final RO ISO | `c9d31ce4f2ac43a329bc7a0b874cc6f2b919437b57099d78bdcb289ee6059391` |
+| Final optical prefix | `87890a217b1675da1180267e4232a8a0a658e495af962d9674f4573f5f40529f` |
+| GGUF 20516282464 bytes | `513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c` |
+| PLE 11520258240 bytes | `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
+| GSP | `00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce` |
+
+Each ID below is a directory under
+`/mnt/nvme/projects/baremetal-swarm-ci/runs/` on the host and under
+`/Users/superalesha/dev/projects/agents/no-projects/frontier-ai-systems-2026-12/round4_2026-12-14/swarm_m4_hardware/`
+on the Mac. All 1022 manifest entries verified on the Mac. No media
+or host-specific scripts were committed.
+
+| Run ID | Contents | Files |
+|---|---|---:|
+| `20261215T014358Z-3cf622ea` | Diagnostic NO-GO and thermal samples | 82 |
+| `20261215T015036Z-9421b553` | First READY with invalid single-interval speed | 78 |
+| `20261215T015508Z-a19c0a67` | GPU 3, doctor/, bench/, cases/ and validation/ | 578 |
+| `20261215T021020Z-ab34826f` | witness/, pair1/, live1/, media/, recovery, final-state.log and after-tests.log | 284 |
+
+The following sections preserve the results of earlier attempts.
+
+## Previous attempt | BAR matching, 04:35-04:36 MSK
 
 **M4.1 NO-GO, GPU 3 cycle 1, 0/3 qualified.** The loader and QMP now
 agree on all three GA102 memory BARs. FWSEC, GSP initialization,
@@ -501,7 +826,7 @@ before the 900 s boot limit. The timing is compatible with slow VM startup
 but does not identify a GPU or firmware fault. The original serial pipe
 was not drained concurrently. The retry above addressed the host issues.
 
-## M4.0 implementation and limits
+## Original attempt | M4.0 implementation and limits
 
 The separate `make SWARM=1 qwen35-efi EFI_RELOC_FLAGS=` target emits
 build/SWARM_QWEN35.EFI and a distinct qwen35/build/swarm payload.
@@ -556,7 +881,7 @@ stopped at zero GPUs as intended. Neither is a hardware attempt.
 The first ESP inspection read the xorriso header row as an LBA. Parsing
 the data row fixed this and final media verification exited 0.
 
-## Unreached gates
+## Original attempt | Gates unreached in that run
 
 128 greedy IDs, five paired long-prompt benchmarks, 95% median threshold,
 A4 drain gaps under real inference, BAR0 temperatures and real tok/s are
