@@ -170,6 +170,13 @@ section .text
 %include "swarm/ga102_therm.inc"
 global sw_decode_rate, slot_ref
 %include "swarm/decode_rate.inc"
+%include "swarm/prompt.inc"
+global test_prompt, sw_doc_last, sw_doc_try, sw_report, sw_report_len
+test_prompt:
+    call sw_prepare_prompt
+    mov byte [rdi+rsi],0
+    mov rax,rdi
+    ret
 global test_ga102_die
 test_ga102_die:
     mov eax,edi

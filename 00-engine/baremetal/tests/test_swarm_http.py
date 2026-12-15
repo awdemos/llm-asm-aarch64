@@ -12,6 +12,20 @@ if not __debug__:
 hardware = '--hardware' in sys.argv
 lib=c.CDLL('build/libswarm-hw.so' if hardware else 'build/libswarm.so')
 if hardware:
+    lib.test_prompt.restype=c.c_char_p
+    report=b'{"source":"broken return","vectors":[[123,4,0]]}'
+    (c.c_char*769).in_dll(lib,'sw_report').value=report
+    c.c_uint32.in_dll(lib,'sw_report_len').value=len(report)
+    attempt=c.c_uint32.in_dll(lib,'sw_doc_try')
+    attempt.value=1
+    first=lib.test_prompt()
+    assert first.startswith(b'Repair the broken Tiny C') and first.endswith(report)
+    attempt.value=2
+    (c.c_char*65).in_dll(lib,'sw_doc_expr').value=b'x/100'
+    (c.c_char*769).in_dll(lib,'sw_doc_last').value=b'bad output'
+    assert lib.test_prompt()==first+b'\nPrevious answer: x/100\nRejected: bad output'
+    attempt.value=0
+    print('Doctor prompt pointer, byte count and retry context PASS')
     lib.sw_decode_rate.argtypes=[c.c_uint64,c.c_uint64]
     lib.sw_decode_rate.restype=c.c_uint64
     intervals=[36_000_000,112,116,101,37_000_000,94,113]*12
