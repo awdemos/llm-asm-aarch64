@@ -103,6 +103,7 @@ test_sw_rx:
     jmp net_rx_dispatch
 
 global sw_arm, sw_expiry, sw_staged, sw_route, slot_a
+global test_http_witness, sw_raw, sw_sample, sw_max, sw_sample_ms
 global test_http, sw_wire, sw_records, sw_keys, sw_boot, sw_run, sw_id
 global sw_health, sw_cfg, sw_case, sw_attempt, sw_code, sw_live
 global test_idle, test_net_init, test_tcp_rx, captured_len, net_tcp_conns, test_tick
@@ -134,14 +135,17 @@ test_tick:
     call sw_rpc_step
     pop rbx
     ret
+test_http_witness:
+    mov eax,1
+    jmp test_http_common
 test_http:
+    xor eax,eax
+test_http_common:
     push rbx
     push rbp
     push r13
     push r15
-    xor eax,eax
     call sw_lane
-    mov r13,rdx
     call net_now_ms
     mov r13,rax
     call sw_dispatch

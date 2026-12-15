@@ -952,6 +952,19 @@ tui_push_gpu_sample:
     ret
 
 %endif
+%ifdef SWARM_SIM
+; Snapshot only. Refresh never advances the history.
+tui_swarm_plot:
+    mov edi,HUD_IN_X
+    mov esi,530
+    mov edx,HUD_IN_W
+    mov ecx,46
+    lea r8,[hud_tps_hist]
+    mov r9d,32
+    mov r10d,0x13b396
+    mov r11d,0x45ffe1
+    jmp tui_draw_spark
+%endif
 tui_push_tps_sample:
     push rcx
     push rdx

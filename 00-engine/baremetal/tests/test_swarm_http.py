@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Native test vectors for the private SWM1 listener. No external sockets."""
 import ctypes as c
-import hashlib
 import hmac
 import json
 import struct
@@ -23,15 +22,15 @@ struct.pack_into('<BB2x4s8xQ',peer,0,1,5,ip(1),10)
 seq=0
 
 
-def request(path=b'/swarm/status', body=b'', pad=0, counter=None, boot=10):
+def request(path=b'/swarm/status', body=b'', pad=0, counter=None, boot=10, src=1, signing_key=key):
     global seq
     if counter is None:
         seq+=1
         counter=seq
-    x=f'1/3/{boot:016x}/{30:016x}/{counter:016x}'.encode()
-    msg=(b'SWM1-Q'+run+struct.pack('!BBQQQBB',1,3,boot,30,counter,1+bool(body),len(path))+
+    x=f'{src}/3/{boot:016x}/{30:016x}/{counter:016x}'.encode()
+    msg=(b'SWM1-Q'+run+struct.pack('!BBQQQBB',src,3,boot,30,counter,1+bool(body),len(path))+
          path+ip(3)+struct.pack('!HH',8080,len(body))+body)
-    tag=hmac.digest(key,msg,'sha256')[:16].hex().encode()
+    tag=hmac.digest(signing_key,msg,'sha256')[:16].hex().encode()
     first=(b'POST ' if body else b'GET ')+path+b' HTTP/1.1\r\nHost: 10.77.0.13:8080\r\nConnection: close'
     rest=b'\r\n'
     if body:
@@ -40,8 +39,8 @@ def request(path=b'/swarm/status', body=b'', pad=0, counter=None, boot=10):
     return first+b' '*(pad-len(first)-len(rest))+rest+body
 
 
-def dispatch(buf,code):
-    n=lib.test_http(buf,len(buf))
+def dispatch(buf,code,handler=lib.test_http):
+    n=handler(buf,len(buf))
     out=wire.raw[:n]
     assert 0<n<=1280 and int(out.split()[1])==code,(n,out[:24],code)
     assert b'access-control' not in out.lower()
@@ -54,6 +53,15 @@ def msg(i):
 
 
 assert lib.slot_seed()
+for var in ('sw_raw','sw_sample','sw_max'):
+    c.c_uint64.in_dll(lib,var).value=(1<<64)-1
+maximum=dispatch(request(),200).split(b'\r\n\r\n')[1]
+assert len(maximum)<=768
+for var in ('tps10','sample_id','max_gap_ms'):
+    assert json.loads(maximum)[var]==(1<<64)-1
+print('wide status',len(maximum),'bytes')
+for var in ('sw_raw','sw_sample','sw_max'):
+    c.c_uint64.in_dll(lib,var).value=0
 q=request(pad=512)
 assert len(q)==512
 for i in range(len(q)):
@@ -61,7 +69,8 @@ for i in range(len(q)):
 answer=dispatch(q,200)
 assert dispatch(q,200)==answer
 assert json.loads(answer.split(b'\r\n\r\n')[1])['crc32']=='c88fa686'
-dispatch(request(b'/swarm/msg',msg(1),counter=1),401)
+dispatch(request(b'/swarm/msg',msg(1),counter=seq),401)
+dispatch(request(counter=seq-1),401)
 dispatch(request(counter=0),401)
 dispatch(request(boot=11),401)
 dispatch(request(pad=513),413)
@@ -87,6 +96,14 @@ for a,b,code in [
         raise AssertionError(a) from error
 dispatch(q+b'x',400)
 dispatch(q.split(b'Bearer ')[0]+b'Bearer '+b'a'*32+b'\r\n\r\n'+msg(1),401)
+# A mutation at every byte of a signed canonical message must never
+# admit a second representation or launch a job.
+for position in range(len(q)):
+    mutated=q[:position]+bytes([q[position]^1])+q[position+1:]
+    n=lib.test_http(mutated,len(mutated))
+    if n:
+        assert int(wire.raw[:n].split()[1])>=400,position
+print('single-byte mutation sweep',len(q))
 assert not records.value
 receipt=dispatch(q,202)
 assert receipt==dispatch(q,202)==dispatch(q,202)
@@ -110,6 +127,14 @@ report=json.loads(dispatch(request(b'/swarm/fault'),200).split(b'\r\n\r\n')[1])
 patch=json.dumps(dict(v=1,incident=1,slot='tps_bar',base_gen=1,base_crc=report['base_crc'],
                       base_sha=report['base_sha'],attempt=1,expr='x / 25',reject=None),separators=(',',':')).encode()
 expiry=c.c_uint64.in_dll(lib,'sw_expiry')
+witness_key=bytes(reversed(key))
+(c.c_ubyte*96).in_dll(lib,'sw_keys')[32:64]=witness_key
+struct.pack_into('<BB2x4s8xQ',peer,128,2,5,ip(2),20)
+for path,body in ((b'/swarm/fault',b''),(b'/swarm/patch',patch)):
+    dispatch(request(path,body,src=2,boot=20),401,lib.test_http_witness)
+    dispatch(request(path,body,src=2,boot=20,signing_key=witness_key),403,lib.test_http_witness)
+assert not c.c_uint32.in_dll(lib,'sw_attempt').value
+peer[129]=0
 expiry.value=1
 dispatch(request(b'/swarm/patch',patch),403)
 expiry.value=2**63

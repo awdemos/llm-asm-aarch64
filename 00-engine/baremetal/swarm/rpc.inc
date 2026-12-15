@@ -15,7 +15,6 @@
 %define L_UNTIL 40
 %define L_NEXT 48
 %define L_RETRY 56
-%define L_START 64
 %define L_HASH 72
 %define L_PENDING 104
 %define L_OUT 112
@@ -27,10 +26,9 @@
 %define L_REPLIES 160
 %define L_GOT 168
 %define L_DONE 176
-%define L_KIND 184
+%define L_LOCAL 184
 %define L_OBS 192
 %define L_LASTSHA 384
-%define L_CACHE 416
 %define L_ACCEPT 424
 %define L_SENT 432
 %define L_REQUEST 512
@@ -282,7 +280,6 @@ sw_progress:
     test eax,eax
     jz sw_counter_end
     mov dword [rbp+L_RETRY],0
-    mov [rbp+L_START],r13
     jmp sw_open
 sw_counter_end:
     mov byte [net_up],0

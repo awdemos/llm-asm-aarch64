@@ -167,6 +167,9 @@ sw_kinds:
     cell 'note'
     cell 'sos'
     cell 'result'
+    cell 'patch'
+    cell 'fault'
+    cell 'status'
 ; table in RDX, zero-based index in EAX
 sw_cell_text:
     shl eax,4

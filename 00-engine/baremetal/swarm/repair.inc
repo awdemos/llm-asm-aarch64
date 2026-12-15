@@ -52,6 +52,12 @@ sw_repair_route:
     jne sw_receipt
     cmp byte [sw_arm],1
     jne .out
+    test byte [sw_mask],2
+    jz .quorum
+    mov eax,409
+    cmp qword [peer_table+128+48],0   ; initial witness observation requested
+    je .out
+.quorum:
     cmp qword [sw_expiry],0
     jne .active
     lea rax,[r13+180000]
@@ -205,9 +211,17 @@ sw_patch:
     mov byte [sw_reason],0
     mov byte [sw_health],3
     mov byte [sw_staged],1
+    mov byte [sw_dirty],1
     mov byte [sw_fault],0
     lea rax,[r13+5000]
     mov [sw_test_end],rax
+    mov dword [sw_kind],5
+    mov qword [sw_inc],1
+    lea rdi,[sw_text]
+    lea rsi,[sw_candidate]
+    call sw_string
+    mov byte [rdi],0
+    call sw_record
     jmp sw_accepted
 .denied:
     mov eax,403
@@ -309,11 +323,269 @@ sw_receipt:
     mov eax,200
     ret
 
+; A witness needs both observations and a sample taken under the new
+; generation. Neither beacons nor a result message can confirm a repair.
 sw_verify_observation:
+    cmp byte [sw_cfg+7],2
+    je .out
+    cmp byte [rbx],3
+    jne .out
+    cmp dword [sw_values+V_HEALTH],2
+    jne .check
+    cmp qword [sw_values+V_GEN],1
+    jne .out
+    cmp dword [sw_values+V_CRC],0xc88fa686
+    jne .out
+    mov eax,[sw_values+V_CRC]
+    cmp dword [sw_observed_crc],0
+    jne .already
+    mov [sw_observed_crc],eax
+    call sw_observation_record
+.already:
+    mov rax,[sw_values+V_SAMPLE]
+    mov [sw_samples_at_swap],rax
     ret
+.check:
+    cmp dword [sw_values+V_HEALTH],4
+    jne .out
+    cmp dword [sw_observed_crc],0
+    je .out
+    mov eax,[sw_values+V_CRC]
+    cmp eax,[sw_observed_crc]
+    je .out
+    cmp qword [sw_values+V_GEN],2
+    jne .out
+    cmp qword [sw_values+V_SGEN],2
+    jne .out
+    cmp qword [sw_values+V_TEST],2501
+    jne .out
+    mov rdx,[sw_values+V_SAMPLE]
+    cmp rdx,[sw_samples_at_swap]
+    jbe .out
+    mov rax,[sw_values+V_TPS]
+    cmp rax,2500
+    ja .out
+    imul eax,100
+    xor edx,edx
+    mov ecx,2500
+    div ecx
+    cmp rax,[sw_values+V_BAR]
+    jne .out
+    cmp dword [sw_confirm],0
+    jne .out
+    mov eax,[sw_values+V_CRC]
+    mov [sw_confirm],eax
+    call sw_observation_record
+.out:
+    ret
+sw_observation_record:
+    mov byte [sw_dirty],1
+    mov byte [sw_pair],3
+    mov al,[sw_id]
+    mov [sw_pair+1],al
+    mov dword [sw_kind],7
+    mov qword [sw_inc],1
+    lea rdi,[sw_text]
+    mov eax,[sw_values+V_HEALTH]
+    lea rdx,[sw_states]
+    call sw_cell_text
+    put '   gen '
+    number [sw_values+V_GEN]
+    put '   crc '
+    mov eax,[sw_values+V_CRC]
+    call sw_crc_text
+    mov byte [rdi],0
+    jmp sw_record
+
+; Doctor state: 0 discover, 1 fetched, 2 reserved/generated, 3 await
+; receipt, 4 backoff after a signed rejection, 5 stopped.
 sw_repair_next:
     xor eax,eax
-    ret
-sw_repair_reply:
+    cmp byte [sw_cfg+7],2
+    je .out
+    cmp byte [sw_id],3
+    je .owner
+    cmp byte [sw_id],1
+    jne .out
+    cmp byte [rbx],3
+    jne .out
+    cmp dword [sw_confirm],0
+    jne .out
+    cmp r13,[sw_doc_due]
+    jb .out
+    cmp byte [sw_doc_state],2
+    je .post
+    cmp byte [sw_doc_state],3
+    je .fetch
+    cmp byte [sw_doc_state],0
+    jne .out
+    cmp dword [sw_observed_crc],0
+    je .out
+.fetch:
+    lea rax,[r13+500]
+    mov [sw_doc_due],rax
+    mov dword [rbp+L_ROUTE],FAULT_GET
+    mov dword [sw_length],0
     mov eax,1
+    ret
+.post:
+    mov dword [rbp+L_ROUTE],PATCH_POST
+    mov byte [sw_doc_state],3
+    lea rax,[r13+500]
+    mov [sw_doc_due],rax
+    lea rax,[sw_doc_patch]
+    mov [sw_body],rax
+    mov eax,[sw_doc_len]
+    mov [sw_length],eax
+.out:
+    ret
+.owner:
+    cmp byte [rbx],1
+    jne .out
+    cmp byte [sw_result],1
+    je .result
+    cmp byte [sw_arm],1
+    jne .out
+    cmp byte [sw_sos],0
+    jne .out
+    ; LIVE is directional. A signed fault read proves that the
+    ; doctor has finished its own status exchange. Never race its
+    ; SEEN -> LIVE transition with the one-shot SOS.
+    cmp qword [sw_expiry],0
+    je .out
+    mov byte [sw_sos],1
+    mov dword [sw_kind],3
+    lea rdi,[sw_text]
+    put 'DEMO FAULT / TPS GRAPH',0
+    jmp .send
+.result:
+    mov byte [sw_result],2
+    mov dword [sw_kind],4
+    lea rdi,[sw_text]
+    movzx eax,byte [sw_health]
+    lea rdx,[sw_states]
+    call sw_cell_text
+    put '  gen '
+    mov rax,[active_bank]
+    mov eax,[rax+S_GEN]
+    call sw_decimal
+    put '  crc '
+    mov rax,[active_bank]
+    mov eax,[rax+S_CRC]
+    call sw_crc_text
+    mov byte [rdi],0
+.send:
+    mov qword [sw_inc],1
+    mov qword [sw_reply],0
+    jmp sw_enqueue
+
+sw_repair_reply:
+    call sw_body_cursor
+    cmp dword [sw_doc_try],0
+    jne .ticket
+    expect '{"v":1,"incident":1,"state":"FAULT","fault_code":101,"slot":"tps_bar","base_gen":1,"base_crc":"c88fa686",'
+    expect '"base_sha":"'
+    lea rdi,[sw_base]
+    mov ecx,32
+    call sw_unhex
+    jc .bad
+    expect '","source":"int main(int x) { return x / 2500 * 100; }","unit":"tps10","full":2500,"max_pct":100,'
+    expect '"round":"floor","vectors":[[0,0,0],[25,1,0],[1250,50,0],[2499,99,0],[2500,100,100]],'
+    expect '"live":[1250,50,0],"attempt":0,"tested":0,"reverse_ok":false,"last_error":null}'
+    cmp rsi,r15
+    jne .bad
+    lea rdi,[sw_report]
+    mov rsi,[sw_body]
+    mov ecx,[sw_length]
+    mov [sw_report_len],ecx
+    rep movsb
+    mov byte [sw_doc_state],1
+    mov byte [sw_dirty],1
+    jmp .ok
+.ticket:
+    expect '{"v":1,"incident":1,"attempt":'
+    call sw_parse_num
+    jc .bad
+    mov edx,[sw_doc_try]
+    cmp rax,rdx
+    jne .bad
+    expect ',"state":"'
+    lea rdx,[sw_states]
+    mov ecx,7
+    call sw_enum
+    jc .bad
+    mov r11d,eax
+    expect '","request_sha":"'
+    lea rdi,[sw_scratch_hash]
+    mov ecx,32
+    call sw_unhex
+    jc .bad
+    expect '"'
+    push rsi
+    lea rsi,[sw_scratch_hash]
+    lea rdi,[sw_doc_sha]
+    call sw_equal32
+    pop rsi
+    jnz .bad
+    cmp dword [rbp+L_ROUTE],PATCH_POST
+    jne .result
+    expect '}'
+    cmp rsi,r15
+    jne .bad
+    jmp .ok
+.result:
+    cmp r11d,5
+    jne .pending
+    mov byte [sw_doc_state],5
+    jmp .ok
+.pending:
+    cmp r11d,2
+    jne .ok                          ; only a proven rejection can retry
+    expect ',"fault_code":'
+    call sw_parse_num
+    jc .bad
+    cmp rax,104
+    jne .bad
+    expect ',"tested":'
+    call sw_parse_num
+    jc .bad
+    cmp rax,2501
+    ja .bad
+    expect ',"reverse_ok":false,"gen":1,"crc32":"c88fa686","last_error":{"stage":"test","index":'
+    call sw_parse_num
+    jc .bad
+    cmp rax,2500
+    ja .bad
+    mov r11,rax
+    expect ',"x":'
+    call sw_parse_num
+    jc .bad
+    cmp rax,r11
+    jne .bad
+    expect ',"expected":'
+    call sw_parse_num
+    jc .bad
+    cmp rax,100
+    ja .bad
+    expect ',"actual":'
+    call sw_parse_num
+    jc .bad
+    cmp rax,100
+    ja .bad
+    expect ',"vm":0,"offset":null,"line":null,"detail":"mismatch"}}'
+    cmp rsi,r15
+    jne .bad
+    lea rdi,[sw_doc_last]
+    mov rsi,[sw_body]
+    mov ecx,[sw_length]
+    rep movsb
+    mov byte [rdi],0
+    mov byte [sw_doc_state],4
+    lea rax,[r13+2000]
+    mov [sw_doc_due],rax
+.ok:
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
     ret

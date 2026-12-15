@@ -607,6 +607,8 @@ check_model:
 %include "swarm/config.inc"
 %include "swarm/beacon.inc"
 %include "swarm/rpc.inc"
+%include "swarm/jobs.inc"
+%include "os/wm_split.inc"
 %include "swarm/sim.inc"
 %else
 %include "drivers/nvidia_ga10x/r610_rpc.asm"

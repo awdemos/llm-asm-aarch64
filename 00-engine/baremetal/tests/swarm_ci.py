@@ -79,6 +79,7 @@ class Lab:
         self.keys = {(a,b):os.urandom(32) for a in order for b in order if a<b}
         self.mode = self.case = 0
         self.qmp = {}
+        self.console = {}
         self.cpu = 'host'
         self.ready, self.stat, self.nic, self.buf, self.seq, self.boot = {}, {}, {}, {}, {}, {}
         self.start = now()
@@ -120,7 +121,8 @@ class Lab:
                 '-fw_cfg',f'name=opt/swarm,file={cfg}',
                 '-netdev',f'socket,id=wire,fd={guest.fileno()}',
                 '-device',f'e1000,romfile=,netdev=wire,mac={mac(n).hex(":")}'],
-                stdin=sp.DEVNULL, stdout=sp.PIPE, pass_fds=[guest.fileno()])
+                stdin=sp.PIPE, stdout=sp.PIPE, pass_fds=[guest.fileno()])
+        self.console[n] = self.stack.enter_context(proc.stdin)
         self.stack.callback(stop,proc)
         host.settimeout(1)
         for fd in (host,proc.stdout):
@@ -151,6 +153,9 @@ class Lab:
                 self.send(p,pkt)
 
     def serial(self,n,line):
+        for secret in (self.key,*self.keys.values()):
+            if secret in line or secret.hex().encode() in line.lower():
+                raise AssertionError('key material on COM1')
         if b'SW STAT ' in line:
             values = list(map(int,line.split(b'SW STAT ')[1].split()))
             assert len(values) == len(FIELDS)

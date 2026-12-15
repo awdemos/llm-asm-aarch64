@@ -2,94 +2,7 @@
 ; No host builtins in the slot profile, even on a compiler regression.
 tc_os_call:
     jmp halt
-sim_label: db 'CPU_SIM  |  BAR0 N/A  |  MODEL OFF',0
 sim_ebs: db 'SWARM CPU_SIM post-EBS',13,10,0
-sim_render:
-    mov edi,810
-    mov esi,104
-    lea rdx,[sim_label]
-    mov ecx,0x50dec9
-    xor r8d,r8d
-    call fb_text1x
-    mov edi,810
-    mov esi,150
-    mov edx,436
-    mov ecx,46
-    lea r8,[hud_tps_hist]
-    mov r9d,32
-    mov r10d,0x13b396
-    mov r11d,0x45ffe1
-    call tui_draw_spark
-    push rbx
-    push r12
-    xor ebx,ebx
-    lea r12,[peer_table]
-.peer:
-    movzx eax,byte [sw_mask]
-    bt eax,ebx
-    jnc .next
-    mov eax,ebx
-    shl eax,5
-    lea rdx,[sim_names]
-    add rdx,rax
-    mov edi,810
-    lea esi,[rax+230]
-    mov ecx,0xeeeeee
-    xor r8d,r8d
-    call fb_text1x
-    movzx eax,byte [r12+1]
-    lea ecx,[rbx+1]
-    cmp cl,[sw_id]
-    jne .remote
-    mov eax,5
-.remote:
-    shl eax,4
-    lea rdx,[sim_states]
-    add rdx,rax
-    mov edi,1000
-    mov ecx,0x50dec9
-    call fb_text1x
-    cmp byte [r12+1],0
-    je .next
-    call net_now_ms
-    sub rax,[r12+32]
-    mov rsi,rax
-    lea rdi,[sw_line]
-    mov edx,8
-    mov cl,' '
-    call tui_fmt_u64
-    mov rdx,rax
-    mov edi,1140
-    mov esi,ebx
-    shl esi,5
-    add esi,230
-    mov ecx,0x909dc9
-    xor r8d,r8d
-    call fb_text1x
-.next:
-    add r12,128
-    inc ebx
-    cmp ebx,3
-    jb .peer
-    pop r12
-    pop rbx
-    ret
-sim_names:
-%macro sw_cell 2
-%%start: db %1,0
-    times %2-($-%%start) db 0
-%endmacro
-    sw_cell '#1 doctor  10.77.0.11',32
-    sw_cell '#2 witness 10.77.0.12',32
-    sw_cell '#3 owner   10.77.0.13',32
-sim_states:
-    sw_cell 'EMPTY          ',16
-    sw_cell 'SEEN           ',16
-    sw_cell 'STALE          ',16
-    sw_cell 'OFFLINE        ',16
-    sw_cell 'REJOIN_REQUIRED',16
-    sw_cell 'LOCAL          ',16
-
 sim_ready: db 'SW READY 8086:100E ',0
 sim_fail: db 'SW OFFLINE',13,10,0
 sim_stat: db 'SW STAT',0
@@ -98,6 +11,12 @@ swarm_main:
     mov eax,0xa75bc31d
     mov ecx,16384
     rep stosd
+    cmp dword [width],1280
+    jb .fail
+    cmp dword [height],800
+    jb .fail
+    cmp dword [pixel_format],1
+    jne .fail
     mov byte [sw_health],1
     say sim_ebs
     mov byte [draw_enabled],0
@@ -124,6 +43,7 @@ swarm_main:
     mov byte [sw_health],2
     mov word [sw_code],101
     call sw_new_sample
+    call sw_seal_a
     call sw_baseline
     test eax,eax
     jz .fail
@@ -131,7 +51,9 @@ swarm_main:
     mov dword [os_theme+TH_GRID],0x253649
     mov dword [os_theme+TH_DIM],0x9caabb
     mov dword [os_theme+TH_BORDER],0x345566
+    call sw_ui_update
     call sim_render
+    mov byte [sw_dirty],1
     say sim_ready
     movzx eax,byte [sw_id]
     call print_dec
@@ -147,11 +69,15 @@ swarm_main:
     mov [sw_next],rax
 .loop:
     call swarm_io_step
+    call swarm_job_step
     cmp byte [net_up],0
     je .fail
     call net_now_ms
+    cmp byte [sw_dirty],0
+    jne .redraw
     cmp rax,[sw_draw]
     jb .work
+.redraw:
     add rax,100
     mov [sw_draw],rax
     inc qword [sw_rendered]
@@ -160,7 +86,12 @@ swarm_main:
     ; Synthetic sample only. No weights, no hardware telemetry.
     call sw_new_sample
 .render:
+    call sw_ui_update
     call sim_render
+    cmp byte [sw_dirty],0
+    je .clock
+    call sw_event
+.clock:
     call net_now_ms
     cmp rax,[sw_log]
     jb .work
@@ -197,7 +128,8 @@ swarm_main:
     jmp halt
 
 sw_new_sample:
-    mov edi,1250
+    mov qword [sw_raw],1250           ; synthetic decode source, CPU_SIM
+    mov rdi,[sw_raw]
     call tui_push_tps_sample
     test rax,rax
     js .out

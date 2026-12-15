@@ -139,7 +139,8 @@ sw_status_body:
     mov rdx,[active_bank]
     test rdx,rdx
     jz .write
-    mov qword [sw_values+V_TPS],1250
+    mov rax,[sw_raw]
+    mov [sw_values+V_TPS],rax
     mov rax,r13
     sub rax,[sw_sample_ms]
     mov [sw_values+V_AGE],rax
@@ -177,6 +178,8 @@ sw_observe:
     lea rsi,[sw_values]
     mov ecx,24
     rep movsq
+    mov al,[sw_values+V_HEALTH]
+    mov [rbx+2],al
     mov byte [rbx+1],LIVE
     mov [rbx+40],r13
     call sw_verify_observation
@@ -422,15 +425,22 @@ sw_message_next:
     lea rdx,[r13+5000]
     mov [rbp+L_COOL],rdx
 .free:
+    cmp r13,[rbp+L_COOL]
+    jb .out
+    cmp byte [rbp+L_LOCAL],0
+    jne .direct
 %ifdef SWARM_CI
     cmp byte [sw_cfg+7],2
     jne .out
-    cmp r13,[rbp+L_COOL]
-    jb .out
     cmp qword [rbp+L_ASKS],100
     jae .out
     cmp r13,2500
     jb .out
+%else
+    ret
+%endif
+.direct:
+    mov byte [rbp+L_LOCAL],0
     inc qword [rbp+L_ASKS]
     mov rax,[rbp+L_OUT]
     inc rax
@@ -441,7 +451,6 @@ sw_message_next:
     mov dword [sw_text],'PING'
     mov byte [sw_text+4],0
     jmp sw_enqueue
-%endif
 .out:
     ret
 sw_enqueue:

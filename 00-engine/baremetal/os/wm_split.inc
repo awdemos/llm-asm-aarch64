@@ -7,6 +7,11 @@
 ; Top Bar    (x=0..1279,   y=0..48): Dynamic Model, Live HW Strip, Tabs, Focus
 ; ============================================================================
 
+%ifdef SWARM_SIM
+; In the CPU-only profile the split view has no keyboard focus, shell
+; or application callbacks. Reuse the HUD graphics and slot sampler.
+%include "swarm/view.inc"
+%else
 ; Layout geometry
 %define WM_LEFT_X           12
 %define WM_LEFT_Y           54
@@ -2012,3 +2017,5 @@ tc_os_call:
     pop r12
     pop rbx
     ret
+
+%endif ; SWARM_SIM

@@ -29,7 +29,7 @@ else
 all: build/BOOTX64.EFI build/libgpu.so
 endif
 
-build/SWARM_SIM.EFI: loader.asm $(wildcard *.inc ui/*.inc swarm/*.inc load/sha256*.inc) $(NET_DEPS) $(OS_DEPS) build/nasm.flags
+build/SWARM_SIM.EFI: loader.asm $(wildcard *.inc ui/*.inc swarm/*.inc load/sha256*.inc net/*.inc drivers/net_*/*.inc hal/*.inc os/*.inc drivers/usb_xhci/*.inc) build/nasm.flags
 	nasm -Wall -Werror -DSWARM_SIM $(NASMFLAGS) -MD build/swarm.d -f bin $< -o $@
 
 build:

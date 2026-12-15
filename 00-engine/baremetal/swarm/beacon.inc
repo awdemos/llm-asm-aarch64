@@ -34,6 +34,13 @@ sw_beacon:
     mov byte [rdi+7],2
     mov word [rdi+52],101 << 8
 .normal:
+%ifndef SLOT_NATIVE
+    mov al,[sw_health]
+    mov [rdi+7],al
+    mov ax,[sw_code]
+    rol ax,8
+    mov [rdi+52],ax
+%endif
     lea rsi,[sw_run]
     add rdi,8
     movsq
@@ -224,7 +231,17 @@ sw_udp:
     mov al,[rbx+6]
     mov [r13],al
     cmp byte [r13+1],5               ; LIVE only by signed HTTP
+    jne .seen
+    ; Beacons may expedite a signed observation but never replace it.
+    cmp al,3
+    jne .timestamp
+    mov al,[rbx+7]
+    cmp al,[r13+3]
     je .timestamp
+    mov [r13+3],al
+    mov qword [r13+80],0
+    jmp .timestamp
+.seen:
     mov byte [r13+1],SEEN
     mov al,[rbx+7]
     mov [r13+2],al

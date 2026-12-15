@@ -380,6 +380,16 @@ slot_build:
     mov edi,ebx
     call slot_ref
     pop rdx
+%ifdef SWARM_SIM
+    test r12d,r12d
+    js .compared
+    mov [sw_error_x],ebx
+    mov [sw_error_want],rax
+    mov [sw_error_got],rdx
+    mov [sw_tested],r13d
+    inc dword [sw_tested]
+.compared:
+%endif
     cmp rdx,rax
     jne .fail
     inc r13d
@@ -394,6 +404,8 @@ slot_build:
     je .check
 .service:
     call swarm_io_step
+    call sw_authorized
+    jc .fail
     jmp .slice
 %else
     jmp .check
@@ -413,6 +425,12 @@ slot_build:
     jne .fail
     cmp rbp,[active_bank]
     jne .fail
+%ifdef SWARM_SIM
+    call sw_check_a
+    jne .fail
+    call sw_authorized
+    jc .fail
+%endif
 .publish:
     mov [slot_saved],rbp
     xchg [active_bank],r15
