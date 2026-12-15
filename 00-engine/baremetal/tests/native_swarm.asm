@@ -42,6 +42,7 @@ slot_inject: resb 1
 ; boundary and back. No device or privileged instruction in the test path.
 section .text
 %define SWARM_SIM
+%define SWARM_NET
 %macro say 1
     ud2
 %endmacro
@@ -160,3 +161,41 @@ captured_len: resd 1
 timer_port: resw 1
 %include "net/net_state.inc"
 %include "swarm/net_state.inc"
+
+%ifdef SWARM_HW
+%include "swarm/hw_state.inc"
+q35_hud_metrics: resb 128
+section .text
+%include "swarm/extract.inc"
+global sw_vectors, test_extract, sw_doc_expr, test_reply, test_observe, sw_doc_state
+global sw_die, sw_used, sw_total, sw_pci, sw_wait_pct, sw_infer
+test_extract:
+    mov ecx,esi
+    mov rsi,rdi
+    call sw_extract
+    movzx eax,byte [sw_refused]
+    ret
+test_reply:
+    lea rax,[sw_repair_reply]
+    jmp test_incoming
+test_observe:
+    lea rax,[sw_observe]
+test_incoming:
+    push rbx
+    push rbp
+    push r13
+    push r15
+    mov [sw_body],rdi
+    mov [sw_length],esi
+    mov dword [sw_status],200
+    lea rbx,[peer_table+256]
+    mov byte [rbx],3
+    lea rbp,[sw_lanes+2*5120]
+    xor r13d,r13d
+    call rax
+    pop r15
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+%endif

@@ -71,6 +71,14 @@ sw_beacon:
     bswap eax
     mov [rdi+10],eax
 .sign:
+%ifdef SWARM_HW
+    and byte [rdi+5],4
+    or byte [rdi+5],1
+    cmp byte [sw_infer],0
+    je .idle
+    or byte [rdi+5],2
+.idle:
+%endif
     lea rsi,[sw_tx]
     call sw_tag
     lea rsi,[sw_digest]

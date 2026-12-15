@@ -188,7 +188,7 @@ net_ipv4_rx:
     mov edx,r15d
     sub edx,r14d                        ; payload len
 
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     cmp ecx,IP_PROTO_UDP
     je .do_udp
     cmp ecx,IP_PROTO_TCP
@@ -296,7 +296,7 @@ net_ipv4_send:
     jz .fail_pop
 .resolve:
     mov rsi,rsp
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     call net_arp_lookup
 %else
     call net_arp_resolve

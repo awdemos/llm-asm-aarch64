@@ -60,23 +60,38 @@ EFI_RELOC_FLAGS := -w-reloc-abs-dword -w-reloc-abs-qword
 build/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) build/manifest.inc build/ga102_blobs.inc build/nasm.flags
 	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(TARGET_DEFINES) $(NASMFLAGS) -f bin $< -o $@
 
-qwen35/build/qwen35_bm.bin: qwen35/Makefile qwen35/bm_qwen35_main.asm qwen35/bm_qwen35.ld \
+Q35_BUILD := build
+Q35_EFI := build/BOOTX64_QWEN35.EFI
+ifeq ($(SWARM),1)
+ifneq ($(TARGET),nvidia-ga10x)
+$(error SWARM requires nvidia-ga10x)
+endif
+Q35_BUILD := build/swarm
+Q35_EFI := build/SWARM_QWEN35.EFI
+Q35_FLAGS := -DSWARM_HW -MD build/swarm-hw.d
+Q35_EXTRA := $(wildcard swarm/*.inc load/sha256*.inc)
+endif
+
+qwen35/$(Q35_BUILD)/qwen35_bm.bin: qwen35/Makefile qwen35/bm_qwen35_main.asm qwen35/bm_qwen35.ld \
 		../../shared/tokenizer.asm ../../shared/constants.inc \
 		$(wildcard ../kernels/$(KERNEL_DIR)/qwen35-moe/*.asm ../kernels/$(KERNEL_DIR)/qwen35-moe/*.inc)
-	$(MAKE) -C qwen35 GPU_ISA=$(KERNEL_DIR)
+	$(MAKE) -C qwen35 BUILD=$(Q35_BUILD) GPU_ISA=$(KERNEL_DIR)
 
-build/BOOTX64_QWEN35.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) $(OS_DEPS) qwen35/build/qwen35_bm.bin build/manifest.inc build/ga102_blobs.inc build/nasm.flags
-	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(BAREMETAL_DEFINES) $(NASMFLAGS) -f bin $< -o $@
+$(Q35_EFI): loader.asm $(Q35_EXTRA) $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) $(OS_DEPS) qwen35/$(Q35_BUILD)/qwen35_bm.bin build/manifest.inc build/ga102_blobs.inc build/nasm.flags
+	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(BAREMETAL_DEFINES) $(Q35_FLAGS) $(NASMFLAGS) -f bin $< -o $@
 
-qwen35-efi: build/BOOTX64_QWEN35.EFI
+qwen35-efi: $(Q35_EFI)
 
-iso: build/BOOTX64_QWEN35.EFI
+iso: $(Q35_EFI)
+ifeq ($(SWARM),1)
+	@test -s "$(PLE_GGUF)" || { echo "SWARM requires PLE_GGUF"; exit 1; }
+endif
 	@if [ -z "$(GGUF)" ]; then echo "Usage: make iso GGUF=/path/to/model.gguf [PLE_GGUF=/path/to/ple.gguf] [TARGET=nvidia-ga10x] [ISO_OUT=out.iso]"; exit 1; fi
-	bash qwen35/pack_iso.sh "$(GGUF)" "$(ISO_OUT)" build/BOOTX64_QWEN35.EFI build/GSP.DAT "$(PLE_GGUF)"
+	bash qwen35/pack_iso.sh "$(GGUF)" "$(ISO_OUT)" $(Q35_EFI) build/GSP.DAT "$(PLE_GGUF)"
 
-usb-img: build/BOOTX64_QWEN35.EFI
+usb-img: $(Q35_EFI)
 	@if [ -z "$(GGUF)" ]; then echo "Usage: make usb-img GGUF=/path/to/model.gguf [PLE_GGUF=/path/to/ple.gguf] [TARGET=nvidia-ga10x] [USB_OUT=out-usb.img]"; exit 1; fi
-	bash qwen35/pack_usb.sh "$(GGUF)" "$(USB_OUT)" build/BOOTX64_QWEN35.EFI build/GSP.DAT "$(PLE_GGUF)"
+	bash qwen35/pack_usb.sh "$(GGUF)" "$(USB_OUT)" $(Q35_EFI) build/GSP.DAT "$(PLE_GGUF)"
 
 # TARGET_DEFINES selects the target's GSP signature section in radix3.asm; the chip stamp
 # rebuilds these objects when TARGET switches between GA102 and AD102.
@@ -666,3 +681,11 @@ build/libswarm.so: tests/native_swarm.asm $(NET_DEPS) $(wildcard swarm/*.inc loa
 test-swarm: build/libswarm.so
 	python3 tests/test_swarm.py
 	python3 tests/test_swarm_http.py
+
+.PHONY: test-swarm-hw
+test-swarm-hw: build/libswarm-hw.so
+	python3 tests/test_swarm_http.py --hardware
+
+build/libswarm-hw.so: tests/native_swarm.asm $(NET_DEPS) $(wildcard swarm/*.inc load/sha256*.inc os/tiny_c*.inc) crc32.inc | build
+	nasm -DSWARM_HW -Werror -f elf64 $< -o build/native_swarm_hw.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_swarm_hw.o

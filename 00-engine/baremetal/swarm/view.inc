@@ -87,6 +87,10 @@ sw_ui_update:
     shl edx,6
     lea rdi,[sw_rows]
     add rdi,rdx
+%ifdef SWARM_HW
+    push rdi
+    lea rdi,[sw_ui_buf]
+%endif
     call net_now_ms
     call sw_decimal
     put ' ms   '
@@ -122,6 +126,13 @@ sw_ui_update:
     call sw_decimal
 .end:
     mov byte [rdi],0
+%ifdef SWARM_HW
+    pop rdi
+    lea rsi,[sw_ui_buf]
+    mov ecx,63
+    rep movsb
+    mov byte [rdi],0
+%endif
 .out:
     ret
 
@@ -139,8 +150,13 @@ sim_render:
     block 0,0,1280,3,MINT
     label 32,26,INK,'llm.asm  /  SWARM',2
     label 416,31,SUBTLE,'UEFI    /    E1000    /    SWM1'
+%ifdef SWARM_HW
+    label 816,29,MINT,'QWEN4 35B',2
+    label 1002,32,SUBTLE,'RTX 3090   /   TOOLS OFF'
+%else
     label 816,29,MINT,'CPU_SIM',2
     label 1002,32,SUBTLE,'MODEL OFF    /    TOOLS OFF'
+%endif
     block 22,69,746,2,0x263e55
     block 798,69,460,2,0x263e55
     label 32,772,SUBTLE,'VOLATILE SLOT    /    TINY C BYTECODE    /    NO DISK WRITES'
@@ -228,9 +244,34 @@ sim_render:
     cmp ebx,3
     jb .peers
     block 798,264,460,82,CARD
+%ifdef SWARM_HW
+    line_start
+    put 'GA102   /   GUEST BDF (packed) '
+    number [sw_pci]
+    line_end 812,278,SKY
+    line_start
+    put 'DIE '
+    number [sw_die]
+    put ' C   PGRAPH '
+    number [sw_wait_pct]
+    put '%   AGE '
+    call net_now_ms
+    sub rax,[sw_hw_stamp]
+    call sw_decimal
+    put ' ms'
+    line_end 812,302,INK
+    line_start
+    put 'VRAM '
+    number [sw_used]
+    put ' / '
+    number [sw_total]
+    put ' MiB   BAR0'
+    line_end 812,324,SUBTLE
+%else
     label 812,278,SKY,'HARDWARE   /   CPU_SIM'
     label 812,302,INK,'1 vCPU    4096 MiB    e1000    NO GPU'
     label 812,324,SUBTLE,'DIE    N/A     VRAM    N/A     SAMPLE AGE    N/A'
+%endif
     block 798,350,460,126,CARD
     label 812,365,SKY,'TPS_BAR   /   DUAL BANK'
     cmp dword [sw_ui_gen],0
@@ -309,7 +350,11 @@ sim_render:
     put ' tok/s'
     line_end 812,498,INK,2
     line_start
+%ifdef SWARM_HW
+    put 'DECODE  /  SAMPLE '
+%else
     put 'CPU_SIM  /  SAMPLE '
+%endif
     number [sw_sample]
     line_end 1050,502,MINT
     call tui_swarm_plot
@@ -437,10 +482,17 @@ sim_render:
     label 44,627,SKY,'RECEIVED VECTORS    /    X : EXPECTED : ACTUAL'
     label 44,655,INK,'0:0:0    25:1:0    1250:50:0    2499:99:0    2500:100:100'
     line_start
+%ifdef SWARM_HW
+    put 'QWEN4  >  '
+    lea rsi,[sw_doc_expr]
+    call sw_string
+    line_end 44,698,MINT
+%else
     put 'SIM  >  '
     lea rsi,[sw_doc_expr]
     call sw_string
     line_end 44,698,MINT,2
+%endif
     jmp .out
 .witness:
     label 44,627,SKY,'INDEPENDENT OBSERVATION   /   NODE 03'
@@ -466,9 +518,41 @@ sim_render:
     mov esi,663
     mov ecx,INK
     mov r8d,CARD
+%ifdef SWARM_HW
+    call fb_text1x
+%else
     call fb_text2x
+%endif
+%ifdef SWARM_HW
+    label 44,709,SUBTLE,'DEMO FAULT / TPS GRAPH    /    REAL DECODE'
+.out:
+    block 24,449,742,148,CARD
+    line_start
+    put 'QWEN4-35B-A3B    /    DECODE   '
+    mov rax,[sw_raw]
+    xor edx,edx
+    mov ecx,10
+    div rcx
+    push rdx
+    call sw_decimal
+    put '.'
+    pop rax
+    call sw_decimal
+    put ' tok/s'
+    line_end 44,463,SKY
+%assign row 0
+%rep 4
+    line_start
+    lea rsi,[sw_display+row*86]
+    mov ecx,86
+    rep movsb
+    line_end 44,494+24*row,INK
+%assign row row+1
+%endrep
+%else
     label 44,709,SUBTLE,'SYNTHETIC DECODE SAMPLE   /   CPU_SIM'
 .out:
+%endif
     pop r15
     pop r14
     pop r13

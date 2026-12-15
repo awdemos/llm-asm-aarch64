@@ -952,7 +952,7 @@ tui_push_gpu_sample:
     ret
 
 %endif
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
 ; Snapshot only. Refresh never advances the history.
 tui_swarm_plot:
     mov edi,HUD_IN_X
@@ -970,11 +970,20 @@ tui_push_tps_sample:
     push rdx
     push rdi
     push rsi
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
+%ifdef SWARM_HW
+    cmp qword [active_bank],0
+    je .plain
+%endif
     call slot_sample
     test rax,rax
     js .skip
-%else
+%ifdef SWARM_HW
+    jmp .save
+.plain:
+%endif
+%endif
+%ifndef SWARM_SIM
     mov eax,edi
     imul eax,100
     xor edx,edx
@@ -984,6 +993,7 @@ tui_push_tps_sample:
     jbe .ok
     mov eax,100
 .ok:
+.save:
 %endif
     push rax
     lea rdi,[hud_tps_hist]

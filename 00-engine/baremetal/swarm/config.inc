@@ -1,5 +1,5 @@
 ; SPDX-License-Identifier: MIT
-; SIM-only read-only QEMU fw_cfg file, private tmpfs on the host.
+; Read-only QEMU fw_cfg file, private tmpfs on the host.
 ; SWC2, id, participant mask (bit id-1), demo_fault, mode, run[16],
 ; group key[32], pair keys[3][32] indexed by ID-1 (zero for self/absent).
 ; byte 7: 0 discovery, 1 polling, 2 chat CI, 3 armed demo (owner only).

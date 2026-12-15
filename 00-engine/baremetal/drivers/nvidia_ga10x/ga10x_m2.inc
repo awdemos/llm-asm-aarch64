@@ -521,6 +521,12 @@ m2_wait_u64:
     jz .no_gr_s
     inc qword [hud_wait_busy]
 .no_gr_s:
+%ifdef SWARM_HW
+    test r11d,0x3fff
+    jnz .skip_io
+    call sw_preserve_io
+.skip_io:
+%endif
 %endif
     pause
     rdtsc
@@ -530,6 +536,9 @@ m2_wait_u64:
     mov rcx,45000000000
     cmp rax,rcx
     jb .spin
+%ifdef SWARM_HW
+    mov byte [sw_fence_failed],1
+%endif
     xor eax,eax
     pop r15
     ret

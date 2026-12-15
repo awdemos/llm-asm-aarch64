@@ -96,7 +96,19 @@ sw_repair_route:
     put ']'
 %assign k k+1
 %endrep
+%ifdef SWARM_HW
+    put '],"live":['
+    number [sw_raw]
+    put ','
+    push rdi
+    mov edi,[sw_raw]
+    call slot_ref
+    pop rdi
+    call sw_decimal
+    put ','
+%else
     put '],"live":[1250,50,'
+%endif
     movzx eax,byte [hud_tps_hist+31]
     call sw_decimal
     put '],"attempt":0,"tested":0,"reverse_ok":false,"last_error":null}'
@@ -364,7 +376,12 @@ sw_verify_observation:
     jbe .out
     mov rax,[sw_values+V_TPS]
     cmp rax,2500
+%ifdef SWARM_HW
+    mov edx,2500
+    cmova rax,rdx
+%else
     ja .out
+%endif
     imul eax,100
     xor edx,edx
     mov ecx,2500
@@ -491,7 +508,31 @@ sw_repair_reply:
     jc .bad
     expect '","source":"int main(int x) { return x / 2500 * 100; }","unit":"tps10","full":2500,"max_pct":100,'
     expect '"round":"floor","vectors":[[0,0,0],[25,1,0],[1250,50,0],[2499,99,0],[2500,100,100]],'
+%ifdef SWARM_HW
+    expect '"live":['
+    call sw_parse_num
+    jc .bad
+    cmp rax,0xffffffff >> 1
+    ja .bad
+    mov r11d,eax
+    expect ','
+    call sw_parse_num
+    jc .bad
+    push rax
+    mov edi,r11d
+    call slot_ref
+    pop rdx
+    cmp rax,rdx
+    jne .bad
+    expect ','
+    call sw_parse_num
+    jc .bad
+    cmp rax,100
+    ja .bad
+    expect '],"attempt":0,"tested":0,"reverse_ok":false,"last_error":null}'
+%else
     expect '"live":[1250,50,0],"attempt":0,"tested":0,"reverse_ok":false,"last_error":null}'
+%endif
     cmp rsi,r15
     jne .bad
     lea rdi,[sw_report]
@@ -544,6 +585,12 @@ sw_repair_reply:
     expect ',"fault_code":'
     call sw_parse_num
     jc .bad
+%ifdef SWARM_HW
+    cmp rax,102
+    je .other_error
+    cmp rax,103
+    je .other_error
+%endif
     cmp rax,104
     jne .bad
     expect ',"tested":'
@@ -573,6 +620,39 @@ sw_repair_reply:
     cmp rax,100
     ja .bad
     expect ',"vm":0,"offset":null,"line":null,"detail":"mismatch"}}'
+%ifdef SWARM_HW
+    jmp .receipt_end
+.other_error:
+    expect ',"tested":'
+    call sw_parse_num
+    jc .bad
+    cmp rax,2501
+    ja .bad
+    expect ',"reverse_ok":false,"gen":1,"crc32":"c88fa686","last_error":{"stage":"'
+    cmp rsi,r15
+    jae .bad
+    cmp byte [rsi],'m'
+    jne .owner_error
+    expect 'model","detail":"'
+    lea rdx,[sw_refusals]
+    mov ecx,4
+    call sw_enum
+    jc .bad
+    expect '"}}'
+    jmp .receipt_end
+.owner_error:
+    expect 'owner","code":'
+    call sw_parse_num
+    jc .bad
+    expect ',"offset":'
+    call sw_parse_num
+    jc .bad
+    expect ',"vm":'
+    call sw_parse_num
+    jc .bad
+    expect '}}'
+.receipt_end:
+%endif
     cmp rsi,r15
     jne .bad
     lea rdi,[sw_doc_last]

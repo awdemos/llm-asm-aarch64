@@ -96,7 +96,7 @@ net_udp_rx:
     rol r8w,8                           ; src_port
     movzx r9d,word [rdx+2]
     rol r9w,8                           ; dst_port
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     jmp sw_udp
 %endif
     cmp r9d,DHCP_PORT_CLIENT

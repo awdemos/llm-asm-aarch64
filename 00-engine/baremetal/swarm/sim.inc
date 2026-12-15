@@ -1,11 +1,14 @@
 ; SPDX-License-Identifier: MIT
+%ifdef SWARM_SIM
 ; No host builtins in the slot profile, even on a compiler regression.
 tc_os_call:
     jmp halt
 sim_ebs: db 'SWARM CPU_SIM post-EBS',13,10,0
+%endif
 sim_ready: db 'SW READY 8086:100E ',0
 sim_fail: db 'SW OFFLINE',13,10,0
 sim_stat: db 'SW STAT',0
+%ifdef SWARM_SIM
 swarm_main:
     lea rdi,[stack_top-65536]
     mov eax,0xa75bc31d
@@ -129,14 +132,21 @@ swarm_main:
 
 sw_new_sample:
     mov qword [sw_raw],1250           ; synthetic decode source, CPU_SIM
+%endif
+sw_push_sample:
     mov rdi,[sw_raw]
     call tui_push_tps_sample
     test rax,rax
     js .out
     inc qword [sw_sample]
     mov rax,[active_bank]
+%ifdef SWARM_HW
+    test rax,rax
+    jz .stamp
+%endif
     mov eax,[rax+S_GEN]
     mov [sw_sample_gen],eax
+.stamp:
     call net_now_ms
     mov [sw_sample_ms],rax
 .out:

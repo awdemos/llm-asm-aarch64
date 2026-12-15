@@ -430,7 +430,11 @@ ga102_run_qwen35:
     mov [rbx+168],rax                   ; ENV_NET_REGISTER
     lea rax,[net_print_status]
     mov [rbx+176],rax                   ; ENV_NET_INFO
+%ifdef SWARM_HW
+    lea rax,[sw_preserve_io]
+%else
     lea rax,[net_poll_rx_only]
+%endif
     mov [rbx+184],rax                   ; ENV_NET_POLL_RX
     lea rax,[net_arp_announce]
     mov [rbx+192],rax                   ; ENV_NET_ANNOUNCE
@@ -438,7 +442,11 @@ ga102_run_qwen35:
     mov [rbx+200],rax                   ; ENV_NET_INIT
     lea rax,[llm_ops_table]
     mov [rbx+208],rax                   ; ENV_LLM_OPS
+%ifdef SWARM_HW
+    lea rax,[sw_hardware_run]
+%else
     lea rax,[os_main_run]
+%endif
     mov [rbx+216],rax                   ; ENV_OS_RUN
     mov rax,[q35_ple_pa]
     mov [rbx+224],rax                   ; ENV_PLE_BASE (0 if no PLE shard)

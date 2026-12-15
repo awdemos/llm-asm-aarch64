@@ -67,7 +67,7 @@ tcp_send_raw:
     lea rbx,[net_tcp_seg_buf]
     ; Src port = 8080 (BE)
     mov eax,TCP_LISTEN_PORT
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     cmp word [sw_source_port],0
     cmovne ax,[sw_source_port]
 %endif
@@ -354,7 +354,7 @@ tcp_retransmit_head:
     jbe .len_ok
     mov eax,TCP_MSS
 .len_ok:
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     cmp eax,[rbx+TCB_SND_WND]
     cmova eax,[rbx+TCB_SND_WND]
     test eax,eax
@@ -411,7 +411,7 @@ net_tcp_rx:
     ; Only accept dst_port == 8080
     movzx eax,word [r12+2]
     rol ax,8
-%ifndef SWARM_SIM
+%ifndef SWARM_NET
     cmp eax,TCP_LISTEN_PORT
     jne .done
 %endif
@@ -455,7 +455,7 @@ net_tcp_rx:
     mov [rsp+24],eax                    ; payload_len
     lea r15,[r12+r14]                   ; payload_ptr
 
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     ; Both endpoints share IPv4 and TCP checksum verification and decoding.
     cmp word [r12+2],0x901f
     je .passive
@@ -566,7 +566,7 @@ net_tcp_rx:
     jmp .done
 
 .have_tcb:
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     mov eax,[rsp+12]
     sub eax,[rbx+TCB_SND_NXT]
     jg .done

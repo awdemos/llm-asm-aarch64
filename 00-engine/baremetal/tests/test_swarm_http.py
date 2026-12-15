@@ -4,11 +4,23 @@ import ctypes as c
 import hmac
 import json
 import struct
+import sys
 from swarm_ci import checksum, ip, mac
 
 if not __debug__:
     raise SystemExit('assertions required')
-lib=c.CDLL('build/libswarm.so')
+hardware = '--hardware' in sys.argv
+lib=c.CDLL('build/libswarm-hw.so' if hardware else 'build/libswarm.so')
+if hardware:
+    for name,value in dict(sw_die=64,sw_used=23111,sw_total=24576,sw_pci=256,sw_wait_pct=95).items():
+        c.c_uint64.in_dll(lib,name).value=value
+    c.c_uint8.in_dll(lib,'sw_infer').value=2
+    for data,reason in [(b' \nx / 25\t',0),(b' ' * 10,1),(b'x\0',1),(b'x/1;foo',1),
+                        (b'x'*65,2),(b'\x0ex',1),(b'x/25\nextra',1),(b'((x*4)/100)',0)]:
+        assert lib.test_extract(data,len(data))==reason
+        raw=(c.c_char*65).in_dll(lib,'sw_doc_expr').value
+        assert raw==(b'' if reason else data.strip())
+    print('hardware extraction PASS')
 lib.test_net_init()
 peer=(c.c_ubyte*384).in_dll(lib,'peer_table')
 wire=(c.c_char*1536).in_dll(lib,'sw_wire')
@@ -60,6 +72,16 @@ assert len(maximum)<=768
 for var in ('tps10','sample_id','max_gap_ms'):
     assert json.loads(maximum)[var]==(1<<64)-1
 print('wide status',len(maximum),'bytes')
+if hardware:
+    obj=json.loads(maximum)
+    assert obj['model_ready'] and not obj['sim'] and obj['infer']==2
+    assert obj['guest_bdf']==256 and obj['die_c']==64 and obj['gpu_busy_pct']==95
+    assert obj['vram_used_mib']==23111 and obj['vram_total_mib']==24576
+    assert lib.test_observe(maximum,len(maximum))==1
+    # The witness records one fault. Start the independent chat checks at zero.
+    assert records.value==1
+    records.value=0
+    peer[256:384]=bytes(128)
 for var in ('sw_raw','sw_sample','sw_max'):
     c.c_uint64.in_dll(lib,var).value=0
 q=request(pad=512)
@@ -123,7 +145,17 @@ dispatch(request(b'/swarm/fault'),404)
 assert not c.c_uint32.in_dll(lib,'sw_attempt').value
 arm=c.c_uint8.in_dll(lib,'sw_arm')
 arm.value=1
-report=json.loads(dispatch(request(b'/swarm/fault'),200).split(b'\r\n\r\n')[1])
+if hardware:
+    c.c_uint64.in_dll(lib,'sw_raw').value=1374
+    (c.c_uint32*5).in_dll(lib,'sw_vectors')[:]=[lib.slot_sample(x) for x in (0,25,1250,2499,2500)]
+raw_report=dispatch(request(b'/swarm/fault'),200).split(b'\r\n\r\n')[1]
+report=json.loads(raw_report)
+if hardware:
+    assert report['live']==[1374,54,0]
+    assert not lib.test_reply(raw_report.replace(b'1374,54',b'1374,55'),len(raw_report))
+    assert lib.test_reply(raw_report,len(raw_report))==1
+    assert c.c_uint8.in_dll(lib,'sw_doc_state').value==1
+    print('dynamic hardware fault report PASS')
 patch=json.dumps(dict(v=1,incident=1,slot='tps_bar',base_gen=1,base_crc=report['base_crc'],
                       base_sha=report['base_sha'],attempt=1,expr='x / 25',reject=None),separators=(',',':')).encode()
 expiry=c.c_uint64.in_dll(lib,'sw_expiry')

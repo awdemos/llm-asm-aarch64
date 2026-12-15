@@ -1,6 +1,5 @@
 ; SPDX-License-Identifier: MIT
-; This file is included only by SWARM_SIM. No model or KV in this profile.
-; The deterministic generator is on the doctor, outside RX and HTTP.
+; Only the outer scheduler may launch generation or enter the slot VM.
 swarm_job_step:
     call sw_local_input
     cmp byte [sw_id],1
@@ -42,6 +41,13 @@ sw_local_input:
     jz .out
     mov dx,0x3f8
     in al,dx
+%ifdef SWARM_HW
+    cmp al,'q'
+    jne .not_stop
+    mov byte [sw_stop],1
+    ret
+.not_stop:
+%endif
     cmp al,'!'
     je .cancel
     sub al,'1'
@@ -81,6 +87,9 @@ sw_doctor:
     cmp byte [peer_table+256+1],LIVE
     jne .out
     inc dword [sw_doc_try]
+%ifdef SWARM_HW
+    call sw_generate
+%else
     lea rdi,[sw_doc_expr]
 %ifdef SWARM_CI
     movzx eax,byte [sw_case]
@@ -94,6 +103,7 @@ sw_doctor:
 %endif
     put 'x * 100 / 2500',0
 .build:
+%endif
     lea rdi,[sw_doc_patch]
     put '{"v":1,"incident":1,"slot":"tps_bar","base_gen":1,"base_crc":"'
     mov eax,[sw_observed_crc]
@@ -103,10 +113,23 @@ sw_doctor:
     put '","attempt":'
     mov eax,[sw_doc_try]
     call sw_decimal
+%ifdef SWARM_HW
+    cmp byte [sw_refused],0
+    je .expr
+    put ',"expr":null,"reject":"'
+    movzx eax,byte [sw_refused]
+    dec eax
+    lea rdx,[sw_refusals]
+    call sw_cell_text
+    put '"}'
+    jmp .built
+.expr:
+%endif
     put ',"expr":"'
     lea rsi,[sw_doc_expr]
     call sw_string
     put '","reject":null}'
+ .built:
     lea rsi,[sw_doc_patch]
     sub rdi,rsi
     mov [sw_doc_len],edi

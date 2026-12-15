@@ -368,7 +368,7 @@ slot_build:
     xor eax,eax
     rep stosq
     xor r13d,r13d
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
 .slice:
     call net_now_ms
     mov [slot_slice_ms],rax
@@ -380,7 +380,7 @@ slot_build:
     mov edi,ebx
     call slot_ref
     pop rdx
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     test r12d,r12d
     js .compared
     mov [sw_error_x],ebx
@@ -396,7 +396,7 @@ slot_build:
     add ebx,r12d
     cmp ebx,2500
     ja .done
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     test r13b,31
     jz .service
     call net_now_ms
@@ -425,7 +425,7 @@ slot_build:
     jne .fail
     cmp rbp,[active_bank]
     jne .fail
-%ifdef SWARM_SIM
+%ifdef SWARM_NET
     call sw_check_a
     jne .fail
     call sw_authorized

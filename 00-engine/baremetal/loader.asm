@@ -1,3 +1,14 @@
+%ifdef SWARM_HW
+%ifdef SWARM_SIM
+%error Incompatible swarm profiles
+%endif
+%ifdef SWARM_CI
+%error CI fixtures are forbidden in hardware builds
+%endif
+%define SWARM_NET
+%elifdef SWARM_SIM
+%define SWARM_NET
+%endif
 %include "efi_header.inc"
 %define EFI_ERROR 0x8000000000000000
 %define UC_BITS 0x18
@@ -93,6 +104,9 @@ entry:
     call efi_call
     checked
 %elifdef QWEN35_ENGINE
+%ifdef SWARM_HW
+    call sw_config
+%endif
     call load_qwen35_payloads
 %else
     call find_payload_volume
@@ -239,6 +253,9 @@ entry:
     call scan_pci
     call read_bar_resources
     call report_pci
+%ifdef SWARM_HW
+    call sw_check_platform
+%endif
     ; Allocate 256 KiB DMA block below 4 GiB for USB xHCI keyboard (best-effort)
     mov eax,0xfffff000
     mov [xhci_dma_pa],rax
@@ -340,6 +357,10 @@ entry:
     call net_stack_init
 %endif
     call gpu_probe
+%ifdef SWARM_HW
+    say sw_aborted
+    jmp halt
+%endif
     cmp byte [net_up],0
     jne .enter_shell
     call net_stack_init
@@ -600,16 +621,7 @@ check_model:
 %include "os/theme.inc"
 %include "ui/tui_hud.inc"
 %include "os/tiny_c.inc"
-%include "load/sha256.inc"
-%include "load/sha256_data.inc"
-%include "swarm/slot_tps.inc"
-%include "swarm/hmac.inc"
-%include "swarm/config.inc"
-%include "swarm/beacon.inc"
-%include "swarm/rpc.inc"
-%include "swarm/jobs.inc"
-%include "os/wm_split.inc"
-%include "swarm/sim.inc"
+
 %else
 %include "drivers/nvidia_ga10x/r610_rpc.asm"
 %include "drivers/nvidia_ga10x/radix3.asm"
@@ -630,6 +642,23 @@ check_model:
 %include "drivers/nvidia_ga10x/ga10x_m3.inc"
 %endif
 %include "tests/shared.inc"
+%endif
+%ifdef SWARM_NET
+%include "load/sha256.inc"
+%include "load/sha256_data.inc"
+%include "swarm/slot_tps.inc"
+%include "swarm/hmac.inc"
+%include "swarm/config.inc"
+%include "swarm/beacon.inc"
+%include "swarm/rpc.inc"
+%include "swarm/jobs.inc"
+%ifdef SWARM_HW
+%include "swarm/view.inc"
+%include "swarm/hardware.inc"
+%else
+%include "os/wm_split.inc"
+%endif
+%include "swarm/sim.inc"
 %endif
 align 4096, db 0
 reloc_page:
@@ -658,6 +687,11 @@ reserve_align 4096
 %ifdef SWARM_SIM
 os_theme: resb 96
 %include "os/tiny_c_state.inc"
+%endif
+%ifdef SWARM_HW
+%include "swarm/hw_state.inc"
+%endif
+%ifdef SWARM_NET
 %include "swarm/slot_state.inc"
 %include "swarm/net_state.inc"
 %endif

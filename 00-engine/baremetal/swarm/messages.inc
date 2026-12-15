@@ -68,6 +68,44 @@
 %endif
     part '","fault_code":'
     sw_field V_CODE,65535
+%ifdef SWARM_HW
+    part ',"model_ready":true,"sim":false,"profile":"Qwen4-35B-A3B","infer":'
+    sw_field 112,2
+    part ',"uptime_ms":'
+    sw_field V_TIME,-1
+    part ',"peer_count":'
+    sw_field V_PEERS,2
+    part ',"sample_age_ms":'
+    sw_field 120,-1
+    part ',"die_c":'
+    sw_field 128,100
+    part ',"temp_src":"bar0","gpu_busy_pct":'
+    sw_field 136,100
+    part ',"busy_src":"pgraph","vram_total_mib":'
+    sw_field 144,24576
+    part ',"vram_used_mib":'
+    sw_field 152,24576
+    part ',"guest_bdf":'
+    sw_field 160,65535
+    part ',"ctx_pos":'
+    sw_field 168,65536
+    part ',"ctx_max":'
+    sw_field 176,65536
+    part ',"tps10":'
+    sw_field V_TPS,-1
+    part ',"tps_age_ms":'
+    sw_field V_AGE,-1
+    part ',"sample_id":'
+    sw_field V_SAMPLE,-1
+    part ',"bar_pct":'
+%if writing
+    cmp qword [active_bank],0
+    je %%none
+%else
+    cmp byte [rbx],3
+    jne %%none
+%endif
+%else
     part ',"model_ready":false,"sim":true,"profile":"CPU_SIM","infer":0,"uptime_ms":'
     sw_field V_TIME,-1
     part ',"peer_count":'
@@ -91,10 +129,15 @@
     part ',"sample_id":'
     sw_field V_SAMPLE,-1
     part ',"bar_pct":'
+%endif
     sw_field V_BAR,100
     part ',"sample_gen":'
     sw_field V_SGEN,0xffffffff
+%ifdef SWARM_HW
+    part ',"slot":"tps_bar","gen":'
+%else
     part ',"ctx_pos":null,"ctx_max":null,"slot":"tps_bar","gen":'
+%endif
     sw_field V_GEN,0xffffffff
     part ',"crc32":"'
 %if writing
@@ -115,7 +158,11 @@
     sw_field V_TEST,2501
     jmp %%tail
 %%none:
+%ifdef SWARM_HW
+    part 'null,"sample_gen":null,'
+%else
     part 'null,"tps_age_ms":null,"sample_id":null,"bar_pct":null,"sample_gen":null,"ctx_pos":null,"ctx_max":null,'
+%endif
     part '"slot":null,"gen":null,"crc32":null,"incident":null,"attempt":null,"tested":null'
 %%tail:
     part ',"max_gap_ms":'
@@ -136,9 +183,28 @@ sw_status_body:
     mov [sw_values+V_PEERS],rax
     mov rax,[sw_max]
     mov [sw_values+V_GAP],rax
+%ifdef SWARM_HW
+    movzx eax,byte [sw_infer]
+    mov [sw_values+112],rax
+    mov rax,r13
+    sub rax,[sw_hw_stamp]
+    mov [sw_values+120],rax
+%macro hw_field 2
+    mov rax,[%2]
+    mov [sw_values+%1],rax
+%endmacro
+    hw_field 128,sw_die
+    hw_field 136,sw_wait_pct
+    hw_field 144,sw_total
+    hw_field 152,sw_used
+    hw_field 160,sw_pci
+    hw_field 168,q35_hud_metrics
+    hw_field 176,q35_hud_metrics+8
+%else
     mov rdx,[active_bank]
     test rdx,rdx
     jz .write
+%endif
     mov rax,[sw_raw]
     mov [sw_values+V_TPS],rax
     mov rax,r13
@@ -146,6 +212,11 @@ sw_status_body:
     mov [sw_values+V_AGE],rax
     mov rax,[sw_sample]
     mov [sw_values+V_SAMPLE],rax
+%ifdef SWARM_HW
+    mov rdx,[active_bank]
+    test rdx,rdx
+    jz .write
+%endif
     mov al,[hud_tps_hist+31]
     mov [sw_values+V_BAR],al
     mov eax,[sw_sample_gen]

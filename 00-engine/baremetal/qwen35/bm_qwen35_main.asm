@@ -175,6 +175,16 @@ bm_qwen35_entry:
     call sys_write_str
     call graph_init
     call bm_extract_gguf_meta
+%ifdef SWARM_HW
+    cmp byte [is_qwen4],0
+    je bm_return
+    cmp qword [ple_table_base],0
+    je bm_return
+    cmp qword [nlayer],40
+    jne bm_return
+    cmp qword [experts],256
+    jne bm_return
+%endif
 
     ; Auto-size max_seq (64K -> 32K -> 16K -> 8K -> 4K -> 2K) to exact free VRAM!
     mov rax,[bm_env_ptr]
@@ -532,6 +542,14 @@ bm_llm_decode_piece:
     ret
 
 ; void bm_llm_prefill(rdi=ids_ptr, rsi=count)
+%macro bm_service 0
+%ifdef SWARM_HW
+    push rax
+    mov rax,[bm_env_ptr]
+    call [rax+ENV_NET_POLL_RX]
+    pop rax
+%endif
+%endmacro
 bm_llm_prefill:
     push rbx
     push rbp
@@ -543,7 +561,9 @@ bm_llm_prefill:
     jz .done
     mov rdx,rsi
     mov rsi,rdi
+    bm_service
     call bm_prefill_ids
+    bm_service
     mov rax,[bm_env_ptr]
     mov rcx,[rax+ENV_HUD_METRICS]
     mov rax,[position]
@@ -565,7 +585,9 @@ bm_llm_greedy_head:
     push r13
     push r14
     push r15
+    bm_service
     call greedy_head
+    bm_service
     pop r15
     pop r14
     pop r13
@@ -582,7 +604,9 @@ bm_llm_decode_step:
     push r13
     push r14
     push r15
+    bm_service
     call decode_step_and_head
+    bm_service
     push rax
     mov rcx,[bm_env_ptr]
     mov rcx,[rcx+ENV_HUD_METRICS]
@@ -608,7 +632,9 @@ bm_llm_commit_last:
     mov [bm_last_tok],edi
     lea rsi,[bm_last_tok]
     mov edx,1
+    bm_service
     call forward
+    bm_service
     mov rax,[bm_env_ptr]
     mov rcx,[rax+ENV_HUD_METRICS]
     mov rax,[position]
@@ -669,6 +695,7 @@ bm_prefill_ids:
     cmova rdx,rax
     mov [bm_chunk_sz],rdx
     mov rsi,[bm_chunk_in]
+    bm_service
     call forward
     mov rax,[bm_env_ptr]
     call [rax+ENV_NET_POLL_RX]
@@ -696,6 +723,7 @@ gpu_dma_copy:
     jmp [rax+ENV_GPU_DMA_COPY]
 
 gpu_submit_compute:
+    bm_service
     mov rax,[bm_env_ptr]
     jmp [rax+ENV_GPU_SUBMIT]
 
