@@ -199,6 +199,7 @@ sw_preserve_io:
 ; Telemetry sampled at a decode boundary. Reject invalid or dangerous
 ; readings. PGRAPH is a wait-loop sample fraction, not a clock counter.
 %include "swarm/ga102_therm.inc"
+%include "swarm/decode_rate.inc"
 sw_measure:
     mov rdi,[gpu_bar0]
     mov eax,[rdi+0x20460]
@@ -337,10 +338,9 @@ sw_decode:
     or rax,rdx
     sub rax,[sw_decode_start]
     jbe sw_bad_decode_tsc
-    mov rcx,rax
-    imul rax,[net_tsc_per_ms],10000
-    xor edx,edx
-    div rcx
+    mov rdi,rax
+    mov rsi,[net_tsc_per_ms]
+    call sw_decode_rate
     mov [sw_raw],rax
     inc dword [sw_ntok]
     call sw_measure

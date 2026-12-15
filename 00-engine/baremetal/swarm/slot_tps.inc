@@ -249,6 +249,12 @@ slot_call:
 
 ; Independent threshold oracle. Never on the HUD path.
 slot_ref:
+%ifdef SWARM_HW
+    ; Use the same domain as slot_sample even above full scale.
+    mov eax,100
+    cmp edi,2500
+    jae .out
+%endif
     xor eax,eax
     mov ecx,25
 .next:

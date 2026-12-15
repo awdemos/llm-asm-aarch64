@@ -12,6 +12,15 @@ if not __debug__:
 hardware = '--hardware' in sys.argv
 lib=c.CDLL('build/libswarm-hw.so' if hardware else 'build/libswarm.so')
 if hardware:
+    lib.sw_decode_rate.argtypes=[c.c_uint64,c.c_uint64]
+    lib.sw_decode_rate.restype=c.c_uint64
+    intervals=[36_000_000,112,116,101,37_000_000,94,113]*12
+    for i,ticks in enumerate(intervals):
+        window=intervals[max(0,i-31):i+1]
+        assert lib.sw_decode_rate(ticks,3_000_000)==len(window)*30_000_000_000//sum(window)
+    for tps10 in [0,24,25,1290,2499,2500,2525,249559891]:
+        assert lib.slot_ref(tps10)==min(100,tps10//25)
+    print('MTP decode interval window and full-scale oracle PASS')
     lib.test_ga102_die.argtypes=[c.c_uint32]
     for sample,expected in [(0xc00033c8,51),(0xc0002cf8,44),(0xc0002d20,45),
                             (0xc00057f8,87),(0xc0005800,-1),(0xc0000000,-1),

@@ -168,6 +168,8 @@ q35_hud_metrics: resb 128
 section .text
 %include "swarm/extract.inc"
 %include "swarm/ga102_therm.inc"
+global sw_decode_rate, slot_ref
+%include "swarm/decode_rate.inc"
 global test_ga102_die
 test_ga102_die:
     mov eax,edi
