@@ -112,7 +112,7 @@ sc_step:
     put ' tok/s), note that your throughput bar is stuck at '
     movzx eax,byte [hud_tps_hist+31]
     call sw_decimal
-    put '%, and say you are running a self-test. Peer message: '
+    put '%, and say you are running a self-test. Use ASCII punctuation only. Peer message: '
 .peer:
     lea rsi,[sc_prior]
     call sw_string

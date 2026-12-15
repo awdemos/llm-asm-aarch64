@@ -174,7 +174,16 @@ sw_live_step:
     put ', Bank B: '
     lea rsi,[slot_b+S_SRC]
     call sw_string
-    put '.',10,'Question from Node 2: '
+    put '.',10,'RAM bank swaps='
+    mov eax,[sw_swaps]
+    call sw_decimal
+    put ', rollbacks='
+    mov eax,[sw_rollbacks]
+    call sw_decimal
+    put ', tests passed='
+    mov eax,[sw_tested]
+    call sw_decimal
+    put 10,'Question from Node 2: '
 %else
     put 'You are node 3. Answer this verification question in ONE short English sentence (under 155 ASCII characters). ',10
     put 'Explain the live RAM bank swap and why throughput works now. No labels, formatting or newlines.',10
