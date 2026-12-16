@@ -155,7 +155,11 @@ build/%/boot.iso: build/%/optical/esp.img
 build/%/boot.img: build/%/optical/esp.img
 	rm -f $@
 	truncate -s 6M $@
-	sgdisk -o -n 1:2048:+4M -t 1:ef00 -c 1:LLMASM $@ >/dev/null
+	@if command -v sgdisk >/dev/null 2>&1; then \
+	  sgdisk -o -n 1:2048:+4M -t 1:ef00 -c 1:LLMASM $@ >/dev/null; \
+	else \
+	  printf 'label: gpt\nunit: sectors\nstart=2048, size=8192, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="LLMASM"\n' | sfdisk --no-reread $@ >/dev/null; \
+	fi
 	dd if=$< of=$@ bs=1M seek=1 conv=notrunc status=none
 
 

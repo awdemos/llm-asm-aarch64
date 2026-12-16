@@ -51,7 +51,14 @@ def compose(folder,name,frames,event,t):
     target=Image.new('RGB',(3840,1080),'#080f1c')
     draw=ImageDraw.Draw(target)
     def font(size):
-        return ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf',size)
+        for path in ('/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf',
+                     '/usr/share/fonts/liberation-mono-fonts/LiberationMono-Bold.ttf',
+                     '/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Bold.ttf'):
+            try:
+                return ImageFont.truetype(path,size)
+            except OSError:
+                continue
+        raise OSError('no monospace bold font found')
     for n,image in frames.items():
         x=1280*(n-1)
         target.paste(image,(x,140))
