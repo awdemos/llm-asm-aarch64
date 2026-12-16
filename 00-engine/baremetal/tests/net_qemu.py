@@ -63,6 +63,7 @@ ap.add_argument("media")
 ap.add_argument("log")
 ap.add_argument("--nic", action="append")
 ap.add_argument("--rom", action="store_true")
+ap.add_argument("--romfile", help="explicit option ROM path used with --rom")
 ap.add_argument("--edu", action="store_true")
 ap.add_argument("--fwd", type=int)
 ap.add_argument("--until")
@@ -83,8 +84,9 @@ shutil.copyfile(ovmf_vars, vars_path)
 net = []
 for i, model in enumerate(a.nic or ["e1000"]):
     fwd = f",hostfwd=tcp:127.0.0.1:{a.fwd}-:8080" if a.fwd and i == 0 else ""
+    rom = ",romfile=" if not a.rom else (f",romfile={a.romfile}" if a.romfile else "")
     net += ["-netdev", f"user,id=n{i}{fwd}",
-            "-device", f"{model},netdev=n{i},mac=52:54:00:12:34:5{6 + i}" + ("" if a.rom else ",romfile=")]
+            "-device", f"{model},netdev=n{i},mac=52:54:00:12:34:5{6 + i}{rom}"]
 args = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", a.mem, "-smp", "1",
         "-display", "none", "-vga", "std", "-serial", "stdio", "-monitor", "none", "-no-reboot",
         *net,

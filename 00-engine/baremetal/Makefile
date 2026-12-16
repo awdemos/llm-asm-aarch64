@@ -192,7 +192,7 @@ BMNET := build/bmnet$(BMNET_TAG)
 bmnet: $(BMNET)/boot.iso $(BMNET)/boot.img
 
 bmnet-test: $(BMNET)/boot.iso
-	python3 tests/net_qemu.py $< $(BMNET)/qemu.log --nic e1000 --rom --fwd 18080 \
+	python3 tests/net_qemu.py $< $(BMNET)/qemu.log --nic e1000 --rom $(if $(wildcard build/roms/efi-e1000.rom),--romfile build/roms/efi-e1000.rom,) --fwd 18080 \
 	  --on "Serving on port 8080" --run "python3 tests/bmnet_check.py http://127.0.0.1:18080 --log $(BMNET)/qemu.log" \
 	  --send q --until "ResetSystem(cold)" --timeout 180
 
