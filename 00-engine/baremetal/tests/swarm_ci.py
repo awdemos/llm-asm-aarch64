@@ -15,6 +15,11 @@ import tempfile
 from time import monotonic as now
 
 OVMF = Path('/usr/share/OVMF')
+def ovmf_fd(name):
+    for cand in (OVMF/f'{name}_4M.fd', OVMF/f'{name}.fd'):
+        if cand.exists():
+            return cand
+    raise FileNotFoundError(name)
 BC = bytes([255])*6
 FIELDS = ('ms dd frames bad overflow busy residual rechecks peak max_gap probes last missing '
           'accepted rejected skipped rendered stale_age offline_age stack records tcbs p99').split()
@@ -105,7 +110,7 @@ class Lab:
         cfg.write_bytes(b'SWC2'+bytes([n,sum(1<<(k-1) for k in self.ids),int(n==3),mode])
                         +self.run+self.key+keys+bytes([self.case]))
         self.qmp[n] = folder/'control'
-        vars_fd = shutil.copyfile(OVMF/'OVMF_VARS_4M.fd',folder/'vars.fd')
+        vars_fd = shutil.copyfile(ovmf_fd('OVMF_VARS'),folder/'vars.fd')
         host,guest = socket.socketpair()
         self.nic[n] = self.stack.enter_context(host)
         with guest:
@@ -114,7 +119,7 @@ class Lab:
                 '-qmp',f'unix:{self.qmp[n]},server=on,wait=off',
                 '-smp','1','-m','4096','-nodefaults','-display','none','-device','VGA',
                 '-monitor','none','-serial','stdio','-no-reboot',
-                '-drive',f'if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd',
+                '-drive',f'if=pflash,format=raw,readonly=on,file={ovmf_fd("OVMF_CODE")}',
                 '-drive',f'if=pflash,format=raw,file={vars_fd}',
                 '-drive',f'if=none,id=esp,readonly=on,format=raw,file={self.esp}',
                 '-device','virtio-blk-pci,drive=esp,bootindex=1',
