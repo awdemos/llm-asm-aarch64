@@ -40,9 +40,17 @@ the fork engine.
 - Upstream `00-engine` GPU code (per PARITY.md scope: CPU/asm only).
 - macOS `Makefile.macos` / `darwin_workers.S`: vendored but inert (no macOS
   host in the verification matrix).
-- Live-x86 full-parity and Q4-logits comparison modes: gap, `nasm` absent on
-  this host. Smoke modes run self-contained against recorded x86 reference
-  tokens, so parity is still exercised.
+- ~~Live-x86 full-parity and Q4-logits comparison modes~~ resolved
+  2026-12-25: `brew install nasm` (3.02), `build/asm-llm` + `build/test_math`
+  rebuilt from clean source. `scripts/test_math.py build/test_math` (live x86)
+  and `make arm64-test-math` (AArch64 binary, executed via the binfmt
+  `qemu-aarch64-static` registration) both pass against the NumPy reference.
+  `verify_ref.py --compare-asm build/asm-llm` exercises the full live-x86
+  generation path end-to-end: prompt tokens match, first-step logits cosine
+  0.9997 vs the FP32 reference, greedy prefix matches 21/52 tokens before
+  diverging — expected Q8-vs-FP32 quantization noise (the harness reports
+  metrics, it does not gate). Q4-logits comparison stays self-contained
+  against recorded reference tokens (`upstream-arm64-q4`, green).
 
 ## Patches (3, each marked `MERGE 2026-12-25`)
 
@@ -141,4 +149,21 @@ poweroff, exit 0. Two findings drove the fix:
    after the kernel (0x48000000 here), not at top of RAM, so the normal
    arena range is used; the initrd-arena fallback in `mem_init` remains
    as a safety net for placements where the normal range is < 64 MiB.
+
+## Follow-ups (2026-12-25)
+
+- Phase-2 selftest output formatting: `msg_selftest_slot_empty` had a
+  dangling `": "` and `msg_selftest_done` lacked a leading newline; the
+  lines ran together. Both fixed in `kernel.S`; TCG boot output is now
+  one item per line, still exits 0.
+- `05-ebpf-jev/ml/out/gbdt_aux_leaves.npy`: was never committable
+  (`ml/out/*.npy` gitignored), which blocked `testbed/verify.py` on fresh
+  checkouts (`FileNotFoundError` -> `JEV_GUEST_FAILED`). Added
+  `ml/regen_aux_leaves.py`: reproduces the file without torch (seeded
+  dataset generator + RNG-free `trees.fit`; `rt` from the committed
+  `eval_metrics.json`) and hard-fails unless regenerated channel-0 leaves
+  are bit-identical to the committed `ebpf_jev_gbdt.bin` (they are).
+  The 3.2 KB result is un-ignored via a targeted `!` rule and committed,
+  so `verify.py`'s npy-read path (`(32,16,3)` `<i2` -> tree-heads blob)
+  works on any checkout.
 
