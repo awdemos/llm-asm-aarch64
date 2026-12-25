@@ -14,10 +14,6 @@
 .equ UART_FR_TXFF,      0x20
 .equ UART_FR_RXFE,      0x10
 
-// --- QEMU virt syscon (poweroff) ---
-.equ SYSCON_BASE,       0x09000010
-.equ SYSCON_POWEROFF,   0x5555
-
 // --- PSCI ---
 .equ PSCI_SYSTEM_OFF,   0x84000008
 
