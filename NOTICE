@@ -1,0 +1,49 @@
+llm.asm
+Copyright (c) 2026 Alexey Fateev (alesha-pro) and contributors
+
+LICENSING OF THIS REPOSITORY
+
+1. Current license.
+   The repository as a whole, all original work of the author, and all
+   contributions merged after commit c875cf6 (2026-12-19) are licensed under
+   the MIT + NO CLAUDE License (MITNC-1.0, SPDX identifier
+   LicenseRef-MITNC-1.0). The full text is in the LICENSE file.
+
+2. Earlier third-party contributions.
+   Third-party contributions merged into alesha-pro/llm.asm up to and
+   including commit c875cf6 (2026-12-19) were submitted under the MIT License
+   and remain available under that license. Its text is reproduced below.
+   Nothing in the LICENSE file takes away the rights that the MIT License
+   already granted for those contributions.
+
+3. Files with their own notices.
+   A file that carries its own copyright or license notice keeps that notice.
+
+Full hash of the reference commit:
+c875cf61e4f0c1d7412b1ddcde59f19bfbebbcea
+
+--------------------------------------------------------------------------
+Original MIT License (applies to the contributions described in item 2)
+--------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2026 Alexey Fateev (alesha-pro) and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
