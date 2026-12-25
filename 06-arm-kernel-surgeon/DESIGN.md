@@ -13,7 +13,12 @@ fixed-width A64 words. What carries over unchanged is the *idea*: the
 3-action safety policy, the verifier tiers, the SFT→GRPO training loop, and
 the repo's zero-libc discipline.
 
-Status: **DESIGN** (this document). No code yet.
+Status: **M6 DONE** — implementation shipped in this tree (`hv/`, `scripts/`,
+`dataset/`, `verifier/`, `training/`, Makefile targets `surgeon/bundle/run/
+harvest/run-watch`); see README.md and §11–17. Reproducibility gaps (audited
+2026-12-25): the `runs/` evidence logs (m6-demo-serial.log, m6-model-trace.md,
+kallsyms.txt) and trained SFT/GRPO checkpoints are not committed, and the
+capstone re-run requires `capstone` (pip) which is absent on current hosts.
 
 ---
 
