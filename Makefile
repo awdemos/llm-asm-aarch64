@@ -195,6 +195,48 @@ train-arm64-check: train-arm64
 		--layers 2 --dim 64 --heads 2 --hidden 128 --batch 4 --seq 32 --steps 10 \
 		--lr 0.001 --wd 0.1 --grad-clip 1.0 --warmup 0 --seed 42
 
+# --- Upstream AArch64 engine (alesha-pro/llm.asm @ 55aa033, vendored 2026-12-25) ---
+# Parallel native-asm engine vendored under upstream's own paths:
+# 01-qwen3-inference/arm64, shared/arm64, 02-baremetal-os/arm64.
+# Independent of the fork's aarch64/ NEON port above (kept as-is).
+# Host toolchain: brew aarch64-elf-binutils (aarch64-elf-as/ld) + qemu-aarch64.
+# Scope, evidence and gaps: docs/upstream-merge-2026-12-25.md
+UP_CROSS  ?= aarch64-elf-
+UP_RUNNER ?= qemu-aarch64 -cpu cortex-a72
+UP_P1     := 01-qwen3-inference/arm64
+UP_SHARED := shared/arm64
+
+.PHONY: upstream-arm64 upstream-arm64-smoke upstream-arm64-math upstream-arm64-q4 upstream-arm64-prefill upstream-arm64-text upstream-arm64-threads upstream-arm64-os
+
+upstream-arm64:
+	$(MAKE) -C $(UP_P1) CROSS_COMPILE=$(UP_CROSS) RUNNER="$(UP_RUNNER)" all
+
+upstream-arm64-smoke: upstream-arm64
+	python3 -B $(UP_P1)/test_parity.py --smoke $(UP_RUNNER) $(UP_P1)/build/asm-llm
+
+upstream-arm64-math:
+	$(MAKE) -C $(UP_SHARED) CROSS_COMPILE=$(UP_CROSS) RUNNER="$(UP_RUNNER)" test
+
+upstream-arm64-q4:
+	$(MAKE) -C $(UP_P1) CROSS_COMPILE=$(UP_CROSS) RUNNER="$(UP_RUNNER)" Q4=1 all build/q4/test_logits
+	python3 -B $(UP_P1)/test_q4.py --smoke $(UP_RUNNER) $(UP_P1)/build/q4/asm-llm
+
+upstream-arm64-prefill:
+	$(MAKE) -C $(UP_P1) CROSS_COMPILE=$(UP_CROSS) all build/test_logits
+	$(MAKE) -C $(UP_P1) CROSS_COMPILE=$(UP_CROSS) PREFILL=1 all build/prefill/test_logits
+	python3 -B $(UP_P1)/test_prefill.py $(UP_RUNNER) $(UP_P1)/build $(UP_P1)/build/prefill
+
+upstream-arm64-text:
+	$(MAKE) -C $(UP_P1) CROSS_COMPILE=$(UP_CROSS) TEXT=1 all build/text/test_logits
+	python3 -B $(UP_P1)/test_text.py $(UP_RUNNER) $(UP_P1)/build/text/asm-llm
+
+upstream-arm64-threads:
+	$(MAKE) -C $(UP_P1) CROSS_COMPILE=$(UP_CROSS) THREADS=1 all build/threads/test_logits
+	python3 -B $(UP_P1)/test_threads.py $(UP_RUNNER) $(UP_P1)/build/threads/asm-llm
+
+upstream-arm64-os:
+	$(MAKE) -C 02-baremetal-os/arm64 CROSS_COMPILE=$(UP_CROSS) all
+
 .PHONY: all inference test-math check os os-check os-iso os-run train train-check check-all clean arm64 arm64-check arm64-smoke arm64-test-math-scalar arm64-test-math arm64-test-threads arm64-test-model os-arm64 os-arm64-run os-arm64-img train-arm64 train-arm64-check
 
 all: inference $(TEST) os train
