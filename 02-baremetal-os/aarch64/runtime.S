@@ -30,9 +30,10 @@
 // ----------------------------------------------------------------------------
 // void mem_init(void)
 // Bump allocator. Normal range: [align_2MB(g_initrd_end), g_ram_end).
-// QEMU places -initrd at the TOP of RAM, which collapses that range to ~0;
-// when it is smaller than 64 MiB and an initrd is present, fall back to the
-// free region below it: [align_2MB(_kernel_end), g_initrd_start).
+// QEMU's -initrd placement varies by version (older QEMU: TOP of RAM, which
+// collapses that range to ~0; QEMU 11: directly after the kernel). When the
+// normal range is smaller than 64 MiB and an initrd is present, fall back to
+// the free region below it: [align_2MB(_kernel_end), g_initrd_start).
 // ----------------------------------------------------------------------------
 mem_init:
     adr     x9, g_initrd_end

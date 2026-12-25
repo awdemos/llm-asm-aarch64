@@ -173,20 +173,18 @@ timer_ns:
 
 // ----------------------------------------------------------------------------
 // void qemu_shutdown(void)
-// Syscon poweroff first (accelerator-agnostic on QEMU virt: works under TCG
-// and KVM alike), PSCI SYSTEM_OFF via SMC as fallback for real hardware.
-// Order matters: at EL1 with HCR_EL2.TSC=0 (TCG), `smc` is UNDEF and the
-// exception path would hang before ever reaching the syscon fallback.
+// QEMU virt advertises PSCI with method="hvc" in the DTB: HVC from EL1 traps
+// to EL2, where QEMU (TCG and KVM alike) emulates PSCI SYSTEM_OFF. SMC from
+// EL1 is UNDEFINED when HCR_EL2.TSC=0 (QEMU TCG default), so HVC goes first;
+// SMC remains as the fallback for real hardware (DTB method="smc", SMC traps
+// to EL3/EL2 and is handled there).
 // ----------------------------------------------------------------------------
 qemu_shutdown:
-    // QEMU virt syscon poweroff
-    movz    x9, #0x0010
-    movk    x9, #0x0900, lsl #16        // SYSCON_BASE
-    mov     w10, #SYSCON_POWEROFF
-    str     w10, [x9]
-    // Fallback: PSCI SYSTEM_OFF via SMC
+    // PSCI SYSTEM_OFF via HVC (QEMU virt)
     movz    x0, #0x0008
     movk    x0, #0x8400, lsl #16        // PSCI_SYSTEM_OFF
+    hvc     #0
+    // Fallback: PSCI SYSTEM_OFF via SMC (real hardware, EL3/EL2 PSCI)
     smc     #0
 .Lqs_hang:
     wfi

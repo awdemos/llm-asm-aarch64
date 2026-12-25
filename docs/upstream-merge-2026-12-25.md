@@ -100,3 +100,45 @@ make upstream-arm64-math upstream-arm64-smoke upstream-arm64-q4 \
      upstream-arm64-os
 make arm64-check AARCH64_AS=aarch64-elf-as AARCH64_LD=aarch64-elf-ld
 ```
+
+## Addendum: Phase-2 bare-metal TCG verification (2026-12-25)
+
+The TCG-safe shutdown work committed with this merge is now proven
+end-to-end on this x86_64 host (QEMU 11.1.3, TCG, cortex-a72):
+
+```sh
+make os-arm64-img AARCH64_AS=aarch64-elf-as AARCH64_LD=aarch64-elf-ld
+timeout 300 qemu-system-aarch64 -M virt -cpu cortex-a72 -m 2G -smp 1 \
+    -kernel build/asm-llm-os-aarch64.img \
+    -initrd models/qwen3-0.6b-q8_0.asmbin \
+    -append 'selftest ctx=256' -nographic -display none
+```
+
+Result: banner, DTB parse, 643 MB model load from initrd, checkpoint
+selftest (save+load ok, empty-slot rejection), `[selftest] done`, clean
+poweroff, exit 0. Two findings drove the fix:
+
+1. **Shutdown must use HVC, not SMC, on QEMU virt.** The QEMU virt DTB
+   advertises `psci { method = "hvc" }`. At EL1 with `HCR_EL2.TSC=0`
+   (QEMU TCG default) `smc #0` is UNDEFINED (observed: EC=0 exception at
+   the SMC site); `hvc #0` traps to EL2 where QEMU emulates PSCI
+   SYSTEM_OFF and powers the machine off. Verified with isolated probe
+   kernels: SMC -> hang/UNDEF, HVC -> exit 0. `qemu_shutdown` now issues
+   HVC first and keeps SMC as the real-hardware fallback. The earlier
+   "syscon poweroff" write targeted 0x09000010, which is UART0 IBRD
+   (baud-rate divisor), not any poweroff register; removed. (Also probed
+   and ruled out: fw_cfg 0x09020000 + 0x5555, GED 0x09080000.)
+
+2. **QEMU 11.1.3 does not pass the DTB in x0 for ELF `-kernel` boots**
+   (observed x0=0 with and without explicit `-dtb`; a raw binary kernel
+   receives the DTB pointer correctly, at `align2MB(initrd_end)`). The
+   kernel therefore must be booted as a raw image (`os-arm64-img` /
+   `os-arm64-run` already do this). With the ELF path the DTB is missed
+   and `fs_open_initrd` fails with "failed to load .asmbin model from
+   initrd" -- this was the real cause of the earlier TCG boot failures,
+   not the arena/shutdown changes (confirmed by rebuilding the pre-fix
+   sources: identical failure). QEMU 11 also places `-initrd` directly
+   after the kernel (0x48000000 here), not at top of RAM, so the normal
+   arena range is used; the initrd-arena fallback in `mem_init` remains
+   as a safety net for placements where the normal range is < 64 MiB.
+
