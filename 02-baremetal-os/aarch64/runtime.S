@@ -29,7 +29,10 @@
 
 // ----------------------------------------------------------------------------
 // void mem_init(void)
-// Bump allocator starts at align_2MB(g_initrd_end), ends at g_ram_end.
+// Bump allocator. Normal range: [align_2MB(g_initrd_end), g_ram_end).
+// QEMU places -initrd at the TOP of RAM, which collapses that range to ~0;
+// when it is smaller than 64 MiB and an initrd is present, fall back to the
+// free region below it: [align_2MB(_kernel_end), g_initrd_start).
 // ----------------------------------------------------------------------------
 mem_init:
     adr     x9, g_initrd_end
@@ -38,15 +41,31 @@ mem_init:
     movz    x10, #0xFFFF
     movk    x10, #0x001F, lsl #16       // 0x1FFFFF
     add     x9, x9, x10
-    bic     x9, x9, x10
+    bic     x9, x9, x10                 // x9 = align2MB(initrd_end)
+    adr     x11, g_ram_end
+    ldr     x11, [x11]                  // x11 = ram_end
+    sub     x12, x11, x9                // normal range size
+    movz    x13, #0x400, lsl #16        // 64 MiB
+    cmp     x12, x13
+    b.hi    .Lmi_store                  // normal range is healthy
+    adr     x14, g_initrd_start
+    ldr     x14, [x14]
+    cbz     x14, .Lmi_store             // no initrd: keep legacy range
+    adrp    x15, _kernel_end
+    add     x15, x15, :lo12:_kernel_end
+    add     x15, x15, x10
+    bic     x15, x15, x10               // x15 = align2MB(kernel_end)
+    cmp     x14, x15
+    b.ls    .Lmi_store                  // degenerate: keep legacy range
+    mov     x9, x15                     // base = align2MB(kernel_end)
+    mov     x11, x14                    // end  = initrd_start
+.Lmi_store:
     adr     x10, g_heap_cur
     str     x9, [x10]
     adr     x10, g_heap_base
     str     x9, [x10]
-    adr     x9, g_ram_end
-    ldr     x9, [x9]
     adr     x10, g_heap_end
-    str     x9, [x10]
+    str     x11, [x10]
     ret
 
 // ----------------------------------------------------------------------------

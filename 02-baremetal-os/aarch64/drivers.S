@@ -173,17 +173,21 @@ timer_ns:
 
 // ----------------------------------------------------------------------------
 // void qemu_shutdown(void)
-// PSCI SYSTEM_OFF via SMC, fallback to syscon poweroff.
+// Syscon poweroff first (accelerator-agnostic on QEMU virt: works under TCG
+// and KVM alike), PSCI SYSTEM_OFF via SMC as fallback for real hardware.
+// Order matters: at EL1 with HCR_EL2.TSC=0 (TCG), `smc` is UNDEF and the
+// exception path would hang before ever reaching the syscon fallback.
 // ----------------------------------------------------------------------------
 qemu_shutdown:
-    movz    x0, #0x0008
-    movk    x0, #0x8400, lsl #16        // PSCI_SYSTEM_OFF
-    smc     #0
-    // Fallback: QEMU virt syscon poweroff
+    // QEMU virt syscon poweroff
     movz    x9, #0x0010
     movk    x9, #0x0900, lsl #16        // SYSCON_BASE
     mov     w10, #SYSCON_POWEROFF
     str     w10, [x9]
+    // Fallback: PSCI SYSTEM_OFF via SMC
+    movz    x0, #0x0008
+    movk    x0, #0x8400, lsl #16        // PSCI_SYSTEM_OFF
+    smc     #0
 .Lqs_hang:
     wfi
     b       .Lqs_hang
