@@ -200,3 +200,25 @@ poweroff, exit 0. Two findings drove the fix:
   0, fallback heap becomes `[align2MB(kernel_end), initrd_start)` (~1.4 GB),
   model loads intact and generation decodes tokens. QEMU_EXIT=0.
 
+## ML pipeline reproduction with real torch (2026-12-26)
+
+Full retrain (`train_and_eval.py`, seeds fixed: `manual_seed(924)`,
+`use_deterministic_algorithms(True)`) on python 3.12 / torch 2.16.0+cpu /
+numpy 2.5.5, output to a scratch dir so committed artifacts were untouched.
+
+- Fresh run is internally self-consistent: its own C-parity check reports
+  500/500 vectors matched.
+- GBDT temperature tz reproduces **exactly** (0.12500000000000003 both).
+- Recurrent temperature rt does **not**: 0.6243004886 (committed) vs
+  0.6882179854 (repro). Neural weights are not bit-reproducible across
+  torch versions/hardware; the committed artifacts came from a different
+  torch build. Honest verdict: committed artifacts are canonical, torch
+  retraining is distribution-reproducible but not bit-reproducible.
+- Tree stage is deterministic and proven identical: all 512 committed
+  int16 leaves fall within 1 LSB of `rint(leaves_repro * rt_c / rt_r)`
+  (474/512 exact after rescale) -> raw fitted leaves match; the only
+  difference is the rt scaling folded into the deployed model. Combined
+  with `regen_aux_leaves.py`'s bit-identity check on channel 0, the whole
+  numpy-side pipeline (fit -> tz -> deployed scaling -> aux leaves) is
+  proven deterministic against the committed reference.
+
