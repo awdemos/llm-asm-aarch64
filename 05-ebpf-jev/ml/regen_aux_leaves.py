@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Regenerate out/gbdt_aux_leaves.npy (aux head leaf banks) deterministically.
 
-The file is produced by evaluate.py's GBDT stage but was never committed
-(ml/out/*.npy is gitignored), which blocks testbed/verify.py on fresh
-checkouts. This driver reproduces it without torch:
+The file is produced by evaluate.py's GBDT stage. It is tracked despite the
+ml/out/*.npy gitignore (via the !gbdt_aux_leaves.npy negation); this driver
+regenerates it deterministically without torch:
 
   * dataset: generate_dataset.py is fully seeded (deterministic records);
   * fit:     trees.fit has no RNG (exhaustive split search, fixed order);
@@ -83,7 +83,11 @@ def main():
     # np.save appends .npy when the name lacks it, so the temp keeps .npy.
     tmp = OUT / "gbdt_aux_leaves.tmp.npy"
     np.save(tmp, aux)
-    back = np.load(tmp)
+    try:
+        back = np.load(tmp)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        sys.exit("CORRUPT WRITE: temp npy unreadable after save")
     if not np.array_equal(back, aux):
         tmp.unlink(missing_ok=True)
         sys.exit("CORRUPT WRITE: re-read of temp npy differs from source")

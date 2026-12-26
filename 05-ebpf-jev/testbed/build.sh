@@ -22,8 +22,8 @@ ca_bundle=$(mktemp "${TMPDIR:-/tmp}/host-ca-XXXXXX.pem")
 # Install the full cleanup trap immediately: any failure below must not leak
 # the temp CA copy (or a created container / staging dir).
 cleanup() {
-  [ -n "${cid:-}" ] && docker rm "$cid" >/dev/null 2>&1
-  [ -n "${stage:-}" ] && ${SUDO:-}rm -rf "$stage" 2>/dev/null
+  [ -n "${cid:-}" ] && docker rm "$cid" >/dev/null 2>&1 || true
+  [ -n "${stage:-}" ] && ${SUDO:-}rm -rf "$stage" 2>/dev/null || true
   rm -f "$ca_bundle"
 }
 trap cleanup EXIT
@@ -53,8 +53,11 @@ if [ -z "$SUDO" ]; then
   # privilege escalation, so clear the bits instead of faking root ownership.
   find "$stage" -xdev -perm /6000 -exec chmod a-s {} +
   # Post-condition: never ship setuid/setgid binaries silently (the guard
-  # above must fail loudly, not be swallowed).
-  if find "$stage" -xdev -perm /6000 | grep -q .; then
+  # above must fail loudly, not be swallowed). Command substitution, not a
+  # pipe: `find | grep -q .` inverts under pipefail at scale (grep -q exits
+  # early, find gets SIGPIPE) — C2 post-fix review, finding N1.
+  remaining=$(find "$stage" -xdev -perm /6000 -print -quit)
+  if [ -n "$remaining" ]; then
     echo "build.sh: setuid/setgid bits remain in the export after strip" >&2
     exit 1
   fi

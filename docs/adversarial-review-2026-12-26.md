@@ -27,7 +27,9 @@
    guest "must be superuser". Premise verified by probe (tar -xp as non-root
    preserves 4755, owner downgraded, tar exit 0). FIXED: suppression removed +
    post-condition check that fails the build loudly if setuid/setgid bits
-   remain. Probe-verified (positive and negative paths).
+   remain. C2 found the first post-condition form (`find | grep -q .`)
+   inverted silently under pipefail at >=~160 matches (N1); hardened to
+   `find -print -quit` command substitution and re-verified at 300-file scale.
 3. [MEDIUM] correctness — F3 — testbed/build.sh:39-44 — mixed-privilege runs
    abort mid-build. R's mechanism partly wrong: C probed that unprivileged
    `install` succeeds onto root-owned files; first real abort is the bare
@@ -51,7 +53,8 @@
    correction: GNU `readlink -f` exits 0 on missing final component; `cp` is
    the failing step. FIXED: probe list (ca-certificates.crt,
    pki/tls ca-bundle, ssl ca-certificates) with one clear error.
-   Probe-verified (resolves via /etc/pki fallback chain on this host).
+   Probe-verified (on this host the first path hits directly, via a symlink
+   into /etc/pki; the fallback list covers hosts without it).
 8. [LOW] correctness — F8 — drivers.S:2 + docs:136-138 — stale "syscon
    poweroff" header; rationale claimed "0x09000010 is UART0 IBRD" but
    os_constants.inc:9 puts IBRD at 0x24 → 0x09000024; 0x09000010 is a
@@ -82,6 +85,22 @@
   (np.save in place, no re-read). FIXED: temp file + re-read equality check +
   rename. (First fix attempt hit the np.save `.npy`-suffix pitfall — temp now
   `gbdt_aux_leaves.tmp.npy`; caught by running the driver, not by review.)
+
+## C2 post-fix re-review (fix diff c1a291b..63668d8)
+
+Verdict: 10/10 fixes FIXED-VERIFIED against the full current files, no
+regressions vs pre-fix behavior; bash -n clean; report claims checked
+(two overstatements corrected above). New findings, all addressed:
+
+- N1 [LOW, FIXED] setuid post-condition inverted silently under pipefail at
+  >=~160 matches (probe sweep: 11/20 fired at 160, 2/20 at 300). Hardened to
+  `find -print -quit`; 20/20 at 300 files.
+- N2 [LOW, FIXED] cleanup trap aborted before `rm -f "$ca_bundle"` when
+  `docker rm` failed (probe: leak confirmed). `|| true` on trap lines.
+- N3 [NIT, FIXED] unreadable temp npy left the .tmp.npy behind; now unlinked
+  with a clear exit (benign either way: gitignore covers the name).
+- N4 [NIT, FIXED] stale docstring claimed the npy "was never committed";
+  corrected to the tracked-via-negation fact.
 
 ## UNVERIFIED (carried, not dropped)
 
@@ -130,7 +149,13 @@
 - `bash -n build.sh`: clean.
 - Guard probes (scratch probe.sh): fail-fast rc=1 with message; strip positive
   path clean; setuid post-condition fires loudly rc=1; CA fallback resolves;
-  k guard fires; zero /tmp leak after failed probe runs.
+  k guard fires; zero /tmp leak after failed probe runs. Caveat (C2, N2):
+  the cleanup trap aborted mid-way when `docker rm` failed, skipping the CA
+  removal — hardened with `|| true` on the trap's docker/stage lines and
+  re-probed (trap now reaches the end; no leak).
+- Setuid post-condition at scale (C2, N1): old `find | grep -q .` form
+  inverted 90%+ of runs at 300 files under pipefail; hardened form verified
+  firing 20/20 at 300 files (no pipe, no SIGPIPE).
 - `regen_aux_leaves.py` re-run: ok, npy byte-identical (git status clean),
   atomic-write path exercised.
 - Full rebuild + guest verify (systemd unit adv-verify, 2026-12-26 20:51):
