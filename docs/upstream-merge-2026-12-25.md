@@ -133,8 +133,9 @@ poweroff, exit 0. Two findings drove the fix:
    SYSTEM_OFF and powers the machine off. Verified with isolated probe
    kernels: SMC -> hang/UNDEF, HVC -> exit 0. `qemu_shutdown` now issues
    HVC first and keeps SMC as the real-hardware fallback. The earlier
-   "syscon poweroff" write targeted 0x09000010, which is UART0 IBRD
-   (baud-rate divisor), not any poweroff register; removed. (Also probed
+   "syscon poweroff" write targeted 0x09000010, which is a reserved PL011
+   register slot (UART_IBRD is 0x24 -> 0x09000024), not any poweroff
+   register; removed. (Also probed
    and ruled out: fw_cfg 0x09020000 + 0x5555, GED 0x09080000.)
 
 2. **QEMU does not pass the DTB in x0 for ELF `-kernel` boots — intended,

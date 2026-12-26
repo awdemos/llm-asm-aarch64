@@ -21,3 +21,11 @@ For this alignment, the CPU environment is `envs/train-cpu` (Python 3.12, CPU Py
 Warden registers the protected inode and classifies 127.0.0.1:19998 as approved by default. The learned score threshold still applies. Pass `--cgroup PATH` and `--allow-port PORT` to change the monitored cgroup and approved loopback port. The HUD columns show PID, command, event type, four unsigned byte scores, elapsed hook time and action. The four scores are exfiltration, evasion chain, benign workflow and uncertainty in that order. During operation, `src/warden --reload-weights /path/to/pack.bin` installs a new generation. Active-slot publication uses an atomic store after copying the inactive pack. A shared reader counter protects an overlapping inference from slot reuse. The control socket is in the guest's root-only /run/jev directory.
 
 Benchmark results cover 10,000 repeated UDP connect calls to an approved loopback address per comparator. The uninstrumented mode-zero and unattached runs measure syscall baselines. All five instrumented measurements include event accounting and use the same workload. Hook time ends just before ring-buffer submission. Userspace syscall timing includes return to the caller. Percentile deltas are differences between run percentiles. The separate enforcement test uses TCP listeners and packet capture. Event rows in enforcement_smoke.json contain PID, PPID, command, event type, four scores, action, hook nanoseconds, generation and inherited taint. Actions 0, 1 and 2 encode ALLOW, DENY and ABSTAIN_DENY respectively.
+
+## Reproducibility note
+
+`build.sh` output depends on host privilege state: the sudo path keeps
+root-owned setuid binaries in root.ext4; the unprivileged path strips the
+setuid bits and bakes artifacts as the build user (mkfs.ext4 -d cannot
+chown as non-root). Both guests are functionally equivalent; the image is
+not bit-reproducible across hosts by design.

@@ -75,8 +75,19 @@ def main():
                  f"ebpf_jev_gbdt.bin -- driver drifted from the real pipeline")
 
     aux = deployed[:, :, 1:]
-    assert aux.shape == (32, 16, 3) and aux.dtype == np.dtype("<i2"), aux.shape
-    np.save(OUT / "gbdt_aux_leaves.npy", aux)
+    # Explicit check, not assert: survives python -O. trees.py fixes the
+    # shape, so this guards the driver, not the library.
+    if aux.shape != (32, 16, 3) or aux.dtype != np.dtype("<i2"):
+        sys.exit(f"BAD SHAPE/DTYPE: aux {aux.shape} {aux.dtype}, want (32,16,3) <i2")
+    # Atomic write of a tracked artifact: temp file + rename + re-read.
+    # np.save appends .npy when the name lacks it, so the temp keeps .npy.
+    tmp = OUT / "gbdt_aux_leaves.tmp.npy"
+    np.save(tmp, aux)
+    back = np.load(tmp)
+    if not np.array_equal(back, aux):
+        tmp.unlink(missing_ok=True)
+        sys.exit("CORRUPT WRITE: re-read of temp npy differs from source")
+    tmp.replace(OUT / "gbdt_aux_leaves.npy")
     print(f"ok: wrote {OUT/'gbdt_aux_leaves.npy'} {aux.shape} {aux.dtype}; "
           f"channel-0 bit-identical to committed model (tz={tz:.6f}, rt={rt:.6f})")
 

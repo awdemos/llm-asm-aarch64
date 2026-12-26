@@ -1,5 +1,5 @@
 // ============================================================================
-// drivers.S — PL011 UART console + CNTVCT timer + PSCI/syscon poweroff
+// drivers.S — PL011 UART console + CNTVCT timer + PSCI poweroff (HVC/SMC)
 // Bare-metal AArch64 (QEMU virt). Zero dependencies.
 // ============================================================================
 
