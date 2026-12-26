@@ -222,3 +222,13 @@ numpy 2.5.5, output to a scratch dir so committed artifacts were untouched.
   numpy-side pipeline (fit -> tz -> deployed scaling -> aux leaves) is
   proven deterministic against the committed reference.
 
+## TCG end-to-end generation (2026-12-26)
+
+`prompt=hi ctx=256 maxtok=16` under qemu TCG (cortex-a72, 2G): model
+loaded (layers=28, dim=1024, vocab=151936), prefill 23 tok @ 0.28 tok/s,
+decode 28 tok @ 0.21 tok/s, coherent full response ("Hello! I'm glad to
+see you again..."). The earlier "does TCG generation complete" question
+is answered yes; the prior exit 124 was the 300 s wall-clock cap, not a
+fault. QEMU then waits at the interactive prompt (by design), so the run
+was stopped manually rather than exiting on its own.
+
