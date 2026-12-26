@@ -2,7 +2,7 @@
 
 From the project root (`05-ebpf-jev/`), run `testbed/run_vm.sh verify`. QEMU uses KVM, two virtual CPUs, 3 GiB of memory, a disposable disk snapshot and a serial console. Guest networking is limited to loopback. A writable 9p share exposes this project to the trusted guest at /work. Run one testbed instance at a time because builds and test outputs use this share.
 
-The project sources compile inside the Debian trixie guest. The kernel BTF header comes from the booted guest. Make builds the BPF object, libbpf skeleton, warden, and C parity checker. Full verification uses the trained packs and parity vectors under ml/out. Run `bash testbed/build.sh` to build the disposable root image with Docker, signed Debian packages and initramfs-tools. Building requires sudo for preserving ownership during export and ext4 image creation.
+The project sources compile inside the Debian trixie guest. The kernel BTF header comes from the booted guest. Make builds the BPF object, libbpf skeleton, warden, and C parity checker. Full verification uses the trained packs and parity vectors under ml/out. Run `bash testbed/build.sh` to build the disposable root image with Docker, signed Debian packages and initramfs-tools. Building uses sudo when passwordless sudo is available (root ownership during export and ext4 image creation); otherwise it builds unprivileged and strips setuid bits from the image, which the guest does not need.
 
 ## Interactive split-screen demo
 

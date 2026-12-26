@@ -167,3 +167,24 @@ poweroff, exit 0. Two findings drove the fix:
   so `verify.py`'s npy-read path (`(32,16,3)` `<i2` -> tree-heads blob)
   works on any checkout.
 
+## Phase-05 guest verification + mem_init fallback (2026-12-26)
+
+- `testbed/run_vm.sh verify` now passes end-to-end on this host
+  (`JEV_GUEST_SUCCESS`, exit 0): Debian trixie 6.12.122 KVM guest,
+  `bpf` in the active LSM list, BPF object + skeleton + warden + parity
+  checker compiled in-guest, 500 parity vectors at 0 LSB, 5 x 10k-event
+  latency benchmarks (noop hook p50 155 ns .. recurrent_jev 2.3 us,
+  0 denied).
+- `testbed/build.sh` no longer requires passwordless sudo: without it the
+  export is unprivileged and setuid/setgid bits are stripped from the image.
+  Reason: non-root `tar -xp` keeps setuid bits but drops root ownership, so
+  setuid-1000 binaries make root *drop* privileges on exec (`euid := file
+  owner`) and every guest mount failed with "must be superuser". The host CA
+  bind is now a private `relabel=z` copy (the canonical path is a symlink
+  rootless containers cannot resolve, and SELinux denies `tls_ca_cert_t`).
+- `mem_init`'s initrd-arena fallback is exercised: forced top-of-RAM initrd
+  via hand-built DTB (`-dtb`, initrd-end = ram_end) plus the model placed
+  with `-device loader,file=...,addr=0x99a0f400`. Normal range collapses to
+  0, fallback heap becomes `[align2MB(kernel_end), initrd_start)` (~1.4 GB),
+  model loads intact and generation decodes tokens. QEMU_EXIT=0.
+

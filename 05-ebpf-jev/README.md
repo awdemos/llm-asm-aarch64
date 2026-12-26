@@ -119,7 +119,7 @@ On the matched application holdout (`1,536` workflows after 10-second CPU alignm
 
 All demos and tests run inside an isolated, network-less QEMU/KVM guest (`-nic none`, loopback only) with inert dummy fixtures.
 
-### 1. Build the Linux 6.12 KVM Guest Image (requires Docker + sudo + KVM)
+### 1. Build the Linux 6.12 KVM Guest Image (requires Docker + KVM; sudo optional)
 
 ```bash
 cd 05-ebpf-jev
