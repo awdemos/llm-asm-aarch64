@@ -1,5 +1,7 @@
 # llm.asm
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/awdemos)
+
 Three LLM projects written in pure assembly, with AArch64 (GNU `as` + NEON) as the shipping target. No C, no C++, no Rust, no libc, no libm, and no runtime dependencies in the assembly phases.
 
 All three phases are ported to AArch64 and verified on NVIDIA DGX Spark (Cortex-X925/A725): the Phase 1 inference engine, the Phase 2 bare-metal OS (`02-baremetal-os/aarch64/`, boots under `qemu-system-aarch64`), and the Phase 3 Mini-GPT trainer (`03-minigpt-train/aarch64/`). The x86-64 sources and binaries stay in this repo as a verified baseline.
